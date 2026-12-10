@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import time
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse
@@ -137,6 +138,45 @@ async def list_dir(client: httpx.AsyncClient, public_key: str, path: str = "") -
     return {**info, "items": items}
 
 
+SIZE_CACHE_SEC = 15 * 60
+SIZE_MAX_FOLDERS = 3000
+_size_cache: dict = {}
+_size_sem = asyncio.Semaphore(6)
+
+
+async def dir_size(client: httpx.AsyncClient, public_key: str, path: str = "", _budget: dict = None) -> dict:
+    """{"size", "files", "folders", "partial"} - papka ichidagi hamma narsa bilan.
+    Ichki papkalar parallel hisoblanadi; natija (va ichki papkalarniki) keshga yoziladi."""
+    key = (public_key, path or "")
+    cached = _size_cache.get(key)
+    now = time.monotonic()
+    if cached and now - cached[0] < SIZE_CACHE_SEC:
+        return cached[1]
+    budget = _budget if _budget is not None else {"folders": SIZE_MAX_FOLDERS}
+    budget["folders"] -= 1
+    async with _size_sem:
+        listing = await list_dir(client, public_key, path)
+    result = {"size": 0, "files": 0, "folders": 0, "partial": False}
+    subdirs = []
+    for it in listing["items"]:
+        if it["type"] == "dir":
+            result["folders"] += 1
+            subdirs.append(it["path"])
+        else:
+            result["size"] += it["size"]
+            result["files"] += 1
+    if subdirs and budget["folders"] <= 0:
+        result["partial"] = True
+    elif subdirs:
+        for sub in await asyncio.gather(*(dir_size(client, public_key, p, budget) for p in subdirs)):
+            for k in ("size", "files", "folders"):
+                result[k] += sub[k]
+            result["partial"] = result["partial"] or sub["partial"]
+    if not result["partial"]:
+        _size_cache[key] = (now, result)
+    return result
+
+
 async def collect_files(client: httpx.AsyncClient, public_key: str, chosen: list) -> list:
     """Tanlangan fayl va papkalar -> fayllar ro'yxati (papkalar ichma-ich ochiladi)."""
     files, seen = [], set()
@@ -199,6 +239,8 @@ async def add_link_endpoint(url: str = Form(...), name: str = Form("")):
     for l in links:
         if l["url"] == url:
             return l
+    if links:
+        raise HTTPException(409, "Avval saqlangan havolani o'chiring, keyin yangisini qo'shing.")
     async with _client() as client:
         listing = await list_dir(client, url)
     link = {"id": db.new_id(), "url": url, "name": (name or "").strip()[:100] or listing["name"]}
@@ -232,6 +274,15 @@ async def list_endpoint(link_id: str, path: str = ""):
     async with _client() as client:
         listing = await list_dir(client, link["url"], path)
     return {"link": link, "path": path, **listing}
+
+
+@router.get("/size")
+async def size_endpoint(link_id: str, path: str = ""):
+    """Papkaning to'liq hajmi (ichma-ich hamma fayllar). Yandex API papka hajmini
+    bermaydi - ichidagilar yig'ib hisoblanadi va SIZE_CACHE_SEC davomida eslab qolinadi."""
+    link = _link(auth.current_user_id(), link_id)
+    async with _client() as client:
+        return await dir_size(client, link["url"], path)
 
 
 @router.get("/direct")

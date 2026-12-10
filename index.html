@@ -136,9 +136,37 @@
   .yandex-card:hover { border-color:var(--accent); }
   .yandex-logo { width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center;
     background:#ffcc00; color:#000; font-weight:800; font-size:22px; flex-shrink:0; }
-  .yandex-crumbs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; font-size:13.5px; margin:6px 0; }
-  .yandex-crumbs a { cursor:pointer; color:var(--accent); text-decoration:none; }
-  .yandex-row-open { cursor:pointer; }
+  .yx-screen { display:none; position:fixed; inset:0; z-index:60; background:var(--bg); flex-direction:column; }
+  .yx-screen.open { display:flex; }
+  .yx-head { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line);
+    background:var(--surface); }
+  .yx-head .yandex-logo { width:34px; height:34px; font-size:18px; border-radius:10px; }
+  .yx-title { flex:1; min-width:0; }
+  .yx-title b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .yx-title span { display:block; font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .yx-body { flex:1; overflow:auto; padding:12px 16px 90px; max-width:1100px; width:100%; margin:0 auto; box-sizing:border-box; }
+  .yx-crumbs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; font-size:14px; margin:4px 0 10px; }
+  .yx-crumbs a { cursor:pointer; color:var(--accent); text-decoration:none; }
+  .yx-summary { font-size:13px; color:var(--muted); margin-bottom:8px; }
+  .yx-list { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; }
+  .yx-row { display:flex; align-items:center; gap:12px; padding:11px 14px; border-bottom:1px solid var(--line); font-size:14.5px; }
+  .yx-row:last-child { border-bottom:none; }
+  .yx-row:hover { background:var(--panel); }
+  .yx-row.yx-headrow { background:var(--panel); font-size:12.5px; color:var(--muted); padding:8px 14px; }
+  .yx-row input[type=checkbox] { width:18px; height:18px; flex-shrink:0; }
+  .yx-icon { font-size:20px; width:26px; text-align:center; flex-shrink:0; }
+  .yx-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .yx-name.yx-dir { cursor:pointer; font-weight:600; }
+  .yx-name small { display:block; font-weight:400; color:var(--muted); font-size:12px; }
+  .yx-size { width:110px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; flex-shrink:0; }
+  .yx-size.yx-wait { color:var(--faint); font-size:12.5px; }
+  .yx-dl { width:30px; text-align:center; text-decoration:none; flex-shrink:0; }
+  .yx-bar { position:fixed; left:0; right:0; bottom:0; z-index:61; display:none; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:12px 16px; background:var(--surface); border-top:1px solid var(--border); box-shadow:0 -4px 16px rgba(0,0,0,0.06); }
+  .yx-screen.open .yx-bar.show { display:flex; }
+  .yx-bar .yx-bar-text { flex:1; min-width:160px; font-size:14px; }
+  .yx-add { max-width:560px; margin:40px auto; }
+  @media (max-width:640px) { .yx-del-text { display:none; } .yx-size { width:84px; font-size:13px; } .yx-row { gap:9px; padding:11px 10px; } .yx-body { padding:10px 10px 110px; } }
   .yandex-dl-row { display:flex; align-items:center; gap:8px; padding:6px 4px; font-size:13.5px; border-bottom:1px solid var(--line); }
   .yandex-dl-row:last-child { border-bottom:none; }
   .yandex-dl-row .zip-name { flex:1; min-width:0; overflow-wrap:anywhere; }
@@ -750,34 +778,35 @@
   <div class="status" id="zipStatus"></div>
 </div>
 
-<div class="modal-backdrop" id="yandexModal-backdrop" onclick="closeModal('yandexModal')"></div>
-<div class="modal" id="yandexModal">
-  <div class="modal-head">
-    <h2 id="yandexModalTitle">Yandex Disk</h2>
-    <button class="tiny-btn modal-close-btn" onclick="closeModal('yandexModal')" title="Yopish" aria-label="Yopish">×</button>
+<div class="yx-screen" id="yandexScreen">
+  <div class="yx-head">
+    <button class="small-btn" onclick="closeYandex()" title="Orqaga" aria-label="Orqaga">←</button>
+    <div class="yandex-logo">Я</div>
+    <div class="yx-title"><b id="yxTitle">Yandex Disk</b><span id="yxSub"></span></div>
+    <button class="small-btn danger" id="yxDeleteBtn" onclick="yandexDeleteLink()" style="display:none;" title="Saqlangan havolani o'chirish">🗑<span class="yx-del-text"> Havolani o'chirish</span></button>
   </div>
-  <div id="yandexLinksView">
-    <p class="hint">Yandex Disk'dagi papkaning ochiq havolasini bir marta qo'shing — keyin shu yerdan bosib ochasiz.</p>
-    <div id="yandexLinksList"></div>
-    <div class="row" style="flex-wrap:wrap; gap:8px; margin-top:10px;">
-      <input type="text" id="yandexNewUrl" placeholder="https://disk.yandex.ru/d/..." style="flex:2; min-width:200px;">
-      <input type="text" id="yandexNewName" placeholder="Nomi (ixtiyoriy)" style="flex:1; min-width:120px;">
-      <button class="action" onclick="yandexAddLink()">Qo'shish</button>
+  <div class="yx-body">
+    <div class="status" id="yandexStatus" style="margin:0 0 8px;"></div>
+    <div id="yxAdd" class="yx-add" style="display:none;">
+      <div class="card">
+        <h3 style="margin-top:0;">Yandex Disk havolasini qo'shing</h3>
+        <p class="hint">Yandex Disk'da papkani oching → <b>«Поделиться»</b> → havolani nusxalang (masalan <code>https://disk.yandex.ru/d/...</code>). Havola saqlanib qoladi — keyingi safar kartani bossangiz darhol shu papka ochiladi.</p>
+        <input type="text" id="yandexNewUrl" placeholder="https://disk.yandex.ru/d/..." style="width:100%; box-sizing:border-box; margin-bottom:8px;">
+        <input type="text" id="yandexNewName" placeholder="Nomi (ixtiyoriy)" style="width:100%; box-sizing:border-box; margin-bottom:10px;">
+        <button class="action" onclick="yandexAddLink()">Saqlash va ochish</button>
+      </div>
+    </div>
+    <div id="yxBrowse" style="display:none;">
+      <div class="yx-crumbs" id="yandexCrumbs"></div>
+      <div class="yx-summary" id="yxSummary"></div>
+      <div class="yx-list" id="yandexTree"><p class="hint" style="padding:14px;">Yuklanmoqda...</p></div>
     </div>
   </div>
-  <div id="yandexBrowseView" style="display:none;">
-    <div class="yandex-crumbs" id="yandexCrumbs"></div>
-    <p class="hint">Papkani ochish uchun nomini bosing. Kerakli fayl yoki papkalarni belgilang — ular Bulutga yuklanadi (papka belgilansa ichidagi hamma fayllar). ⬇️ — faylni Bulutga emas, to'g'ridan-to'g'ri shu qurilmaga yuklab olish.</p>
-    <label style="display:flex; gap:8px; align-items:center; font-size:13.5px;">
-      <input type="checkbox" id="yandexSelectAll" onchange="yandexToggleAll(this.checked)"> Hammasini belgilash
-    </label>
-    <div class="zip-tree" id="yandexTree"><p class="hint">Yuklanmoqda...</p></div>
-    <div class="row" style="flex-wrap:wrap; gap:8px;">
-      <button class="action" id="yandexDownloadBtn" onclick="yandexDownload()" disabled>Bulutga yuklash</button>
-      <button class="small-btn" onclick="yandexShowLinks()">← Havolalar</button>
-    </div>
+  <div class="yx-bar" id="yxBar">
+    <span class="yx-bar-text" id="yxBarText"></span>
+    <button class="small-btn" onclick="yandexToggleAll(false)">Bekor qilish</button>
+    <button class="action" id="yandexDownloadBtn" onclick="yandexDownload()">Bulutga yuklash</button>
   </div>
-  <div class="status" id="yandexStatus"></div>
 </div>
 
 <div class="modal-backdrop" id="cloudPickerModal-backdrop" onclick="closeModal('cloudPickerModal')"></div>
@@ -915,11 +944,11 @@
     <div class="status" id="tarjimaUploadStatus"></div>
     <button class="small-btn danger" id="tarjimaUploadStopBtn" onclick="stopCurrentUpload()" style="display:none; margin-top:10px;">To'xtatish</button>
   </div>
-  <div class="card yandex-card" onclick="openYandex()" title="Yandex Disk ochiq havolasidagi papkalarni ko'rish va yuklab olish">
+  <div class="card yandex-card" onclick="openYandex()" title="Yandex Disk papkalarini ko'rish va yuklab olish">
     <div class="yandex-logo">Я</div>
     <div style="flex:1; min-width:0;">
       <div style="font-weight:700;">Yandex Disk</div>
-      <div class="hint" style="margin:2px 0 0;">Ochiq havoladagi papkalarni ko'rish va kerakli fayllarni Bulutga yuklab olish</div>
+      <div class="hint" style="margin:2px 0 0;" id="yandexCardSub">Ochiq havoladagi papkalarni ko'rish va kerakli fayllarni Bulutga yuklab olish</div>
     </div>
     <div style="font-size:20px; color:var(--muted);">›</div>
   </div>
@@ -5999,6 +6028,7 @@ async function loadCloudInbox() {
   const list = document.getElementById('cloudInboxList');
   if (!list) return;
   loadYandexDownloads();
+  loadYandexCard();
   try {
     const files = await apiFetch('/api/cloud-files');
     cloudFilesCache = files;
@@ -6017,36 +6047,75 @@ async function loadCloudInbox() {
 
 let cloudFilesCache = [];
 
-/* ---------- Yandex Disk: ochiq havoladagi papkalarni ko'rish va yuklab olish ---------- */
-const yandex = { links: [], link: null, path: '', items: [] };
+/* ---------- Yandex Disk: saqlangan havoladagi papkalar (to'liq ekran) ---------- */
+const yandex = { link: null, path: '', items: [], sizes: {}, listToken: 0 };
 
-async function openYandex() {
-  setStatus('yandexStatus', '', '');
-  openModal('yandexModal');
-  await yandexShowLinks();
-  if (yandex.links.length === 1) yandexOpenLink(yandex.links[0].id);
+function yxIcon(it) {
+  if (it.type === 'dir') return '📁';
+  const n = it.name.toLowerCase();
+  if (it.kind === 'video') return '🎬';
+  if (it.kind === 'zip' || /\.(rar|7z|tar|gz)$/.test(n)) return '🗜';
+  if (/\.(jpe?g|png|gif|webp|heic|bmp|svg)$/.test(n)) return '🖼';
+  if (/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/.test(n)) return '🎵';
+  if (/\.pdf$/.test(n)) return '📕';
+  if (/\.(docx?|rtf|odt)$/.test(n)) return '📘';
+  if (/\.(xlsx?|csv)$/.test(n)) return '📗';
+  if (/\.(pptx?|key)$/.test(n)) return '📙';
+  if (/\.(srt|vtt|txt|md)$/.test(n)) return '📄';
+  return '📎';
 }
 
-async function yandexShowLinks() {
-  document.getElementById('yandexModalTitle').textContent = 'Yandex Disk';
-  document.getElementById('yandexLinksView').style.display = '';
-  document.getElementById('yandexBrowseView').style.display = 'none';
-  setStatus('yandexStatus', '', '');
-  const list = document.getElementById('yandexLinksList');
-  list.innerHTML = '<p class="hint">Yuklanmoqda...</p>';
+function yxSizeText(sz) {
+  if (!sz) return '<span class="yx-size yx-wait">hisoblanmoqda…</span>';
+  if (sz.error) return '<span class="yx-size yx-wait">—</span>';
+  return `<span class="yx-size">${sz.partial ? '≥ ' : ''}${fmtBytes(sz.size)}</span>`;
+}
+
+async function loadYandexCard() {
+  const sub = document.getElementById('yandexCardSub');
+  if (!sub) return;
   try {
-    yandex.links = await apiFetch('/api/yandex/links');
-    list.innerHTML = yandex.links.length ? yandex.links.map(l => `
-      <div class="zip-row zip-folder">
-        <span class="zip-name yandex-row-open" onclick="yandexOpenLink('${l.id}')">📁 ${escapeHtml(l.name)}
-          <span class="hint" style="font-weight:400;"> — ${escapeHtml(l.url)}</span></span>
-        <button class="small-btn" onclick="yandexOpenLink('${l.id}')">Ochish</button>
-        <button class="tiny-btn" title="Nomini o'zgartirish" onclick="yandexRenameLink('${l.id}')">✎</button>
-        <button class="tiny-btn" title="Havolani o'chirish" onclick="yandexDeleteLink('${l.id}')">🗑</button>
-      </div>`).join('') : '<p class="hint">Hali havola qo\'shilmagan.</p>';
+    const links = await apiFetch('/api/yandex/links');
+    yandex.link = links[0] || null;
+    sub.textContent = yandex.link ? `Saqlangan: ${yandex.link.name}` : "Havola qo'shing — papkalarni ko'rish va Bulutga yuklab olish";
+  } catch (e) { /* jim */ }
+}
+
+async function openYandex() {
+  document.getElementById('yandexScreen').classList.add('open');
+  document.body.style.overflow = 'hidden';
+  if (!history.state || !history.state.yandex) history.pushState({ yandex: true }, '');
+  setStatus('yandexStatus', '', '');
+  try {
+    const links = await apiFetch('/api/yandex/links');
+    yandex.link = links[0] || null;
   } catch (e) {
-    list.innerHTML = `<p class="status err">Xato: ${escapeHtml(e.message)}</p>`;
+    setStatus('yandexStatus', 'Xato: ' + e.message, 'err');
+    return;
   }
+  if (yandex.link) yandexOpenPath('');
+  else yandexShowAdd();
+}
+
+function closeYandex(fromHistory) {
+  document.getElementById('yandexScreen').classList.remove('open');
+  document.body.style.overflow = '';
+  if (!fromHistory && history.state && history.state.yandex) history.back();
+  loadYandexCard();
+  loadCloudInbox();
+}
+
+window.addEventListener('popstate', () => {
+  if (document.getElementById('yandexScreen').classList.contains('open')) closeYandex(true);
+});
+
+function yandexShowAdd() {
+  document.getElementById('yxTitle').textContent = 'Yandex Disk';
+  document.getElementById('yxSub').textContent = '';
+  document.getElementById('yxDeleteBtn').style.display = 'none';
+  document.getElementById('yxAdd').style.display = '';
+  document.getElementById('yxBrowse').style.display = 'none';
+  document.getElementById('yxBar').classList.remove('show');
 }
 
 async function yandexAddLink() {
@@ -6057,62 +6126,79 @@ async function yandexAddLink() {
   form.append('name', document.getElementById('yandexNewName').value.trim());
   setStatus('yandexStatus', 'Havola tekshirilmoqda...', '');
   try {
-    const link = await apiFetch('/api/yandex/links', { method: 'POST', body: form });
+    yandex.link = await apiFetch('/api/yandex/links', { method: 'POST', body: form });
     document.getElementById('yandexNewUrl').value = '';
     document.getElementById('yandexNewName').value = '';
-    await yandexShowLinks();
-    yandexOpenLink(link.id);
+    setStatus('yandexStatus', '', '');
+    yandexOpenPath('');
   } catch (e) {
     setStatus('yandexStatus', 'Xato: ' + e.message, 'err');
   }
 }
 
-function yandexRenameLink(id) {
-  const l = yandex.links.find(x => x.id === id);
-  const name = prompt('Yangi nom:', l ? l.name : '');
-  if (!name || !name.trim()) return;
-  const form = new FormData();
-  form.append('name', name.trim());
-  apiFetch(`/api/yandex/links/${id}/rename`, { method: 'POST', body: form })
-    .then(yandexShowLinks).catch(e => setStatus('yandexStatus', 'Xato: ' + e.message, 'err'));
-}
-
-function yandexDeleteLink(id) {
-  showConfirm("Bu havolani ro'yxatdan o'chirmoqchimisiz? (Yandex Disk'dagi fayllarga tegilmaydi)", async () => {
+function yandexDeleteLink() {
+  if (!yandex.link) return;
+  showConfirm(`"${yandex.link.name}" havolasini o'chirmoqchimisiz? Yandex Disk'dagi va Bulutdagi fayllarga tegilmaydi — keyin yangi havola qo'shasiz.`, async () => {
     try {
-      await apiFetch(`/api/yandex/links/${id}`, { method: 'DELETE' });
-      yandexShowLinks();
+      await apiFetch(`/api/yandex/links/${yandex.link.id}`, { method: 'DELETE' });
+      yandex.link = null;
+      yandexShowAdd();
     } catch (e) {
       setStatus('yandexStatus', 'Xato: ' + e.message, 'err');
     }
   });
 }
 
-function yandexOpenLink(id) {
-  yandex.link = yandex.links.find(x => x.id === id) || null;
-  if (!yandex.link) return;
-  document.getElementById('yandexLinksView').style.display = 'none';
-  document.getElementById('yandexBrowseView').style.display = '';
-  document.getElementById('yandexModalTitle').textContent = yandex.link.name;
-  yandexOpenPath('');
-}
-
 async function yandexOpenPath(path) {
+  const token = ++yandex.listToken;
   yandex.path = path;
   yandex.items = [];
   setStatus('yandexStatus', '', '');
-  document.getElementById('yandexSelectAll').checked = false;
+  document.getElementById('yxTitle').textContent = yandex.link.name;
+  document.getElementById('yxSub').textContent = yandex.link.url;
+  document.getElementById('yxDeleteBtn').style.display = '';
+  document.getElementById('yxAdd').style.display = 'none';
+  document.getElementById('yxBrowse').style.display = '';
+  document.getElementById('yxSummary').textContent = '';
   yandexRenderCrumbs();
-  const tree = document.getElementById('yandexTree');
-  tree.innerHTML = '<p class="hint">Yuklanmoqda...</p>';
+  document.getElementById('yandexTree').innerHTML = '<p class="hint" style="padding:14px;">Yuklanmoqda...</p>';
   yandexUpdateCount();
+  document.querySelector('#yandexScreen .yx-body').scrollTop = 0;
   try {
     const data = await apiFetch(`/api/yandex/list?link_id=${encodeURIComponent(yandex.link.id)}&path=${encodeURIComponent(path)}`);
+    if (token !== yandex.listToken) return;
     yandex.items = data.items;
     yandexRenderTree();
+    yandexLoadFolderSizes(token);
   } catch (e) {
-    tree.innerHTML = `<p class="status err">Xato: ${escapeHtml(e.message)}</p>`;
+    if (token !== yandex.listToken) return;
+    document.getElementById('yandexTree').innerHTML = `<p class="status err" style="padding:14px;">Xato: ${escapeHtml(e.message)}</p>`;
   }
+}
+
+function yandexSizeKey(path) { return yandex.link.id + '|' + path; }
+
+async function yandexLoadFolderSizes(token) {
+  const dirs = yandex.items.filter(it => it.type === 'dir' && !yandex.sizes[yandexSizeKey(it.path)]);
+  let next = 0;
+  async function worker() {
+    while (next < dirs.length && token === yandex.listToken) {
+      const it = dirs[next++];
+      let sz;
+      try {
+        sz = await apiFetch(`/api/yandex/size?link_id=${encodeURIComponent(yandex.link.id)}&path=${encodeURIComponent(it.path)}`);
+      } catch (e) { sz = { error: true }; }
+      if (!sz.error) yandex.sizes[yandexSizeKey(it.path)] = sz;
+      if (token !== yandex.listToken) return;
+      const el = document.querySelector(`#yandexTree [data-size-for="${CSS.escape(it.path)}"]`);
+      if (el) el.outerHTML = yxSizeText(sz).replace('<span ', `<span data-size-for="${escapeHtml(it.path)}" `);
+      const info = document.querySelector(`#yandexTree [data-info-for="${CSS.escape(it.path)}"]`);
+      if (info && !sz.error) info.textContent = `${sz.files} ta fayl${sz.folders ? ', ' + sz.folders + ' ta papka' : ''}`;
+      yandexRenderSummary();
+      yandexUpdateCount();
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 function yandexRenderCrumbs() {
@@ -6120,31 +6206,56 @@ function yandexRenderCrumbs() {
   const crumbs = [`<a onclick="yandexOpenPath('')">📁 ${escapeHtml(yandex.link.name)}</a>`];
   parts.forEach((p, i) => {
     const sub = '/' + parts.slice(0, i + 1).join('/');
-    crumbs.push(i === parts.length - 1 ? `<span>${escapeHtml(p)}</span>`
+    crumbs.push(i === parts.length - 1 ? `<b>${escapeHtml(p)}</b>`
       : `<a data-path="${escapeHtml(sub)}" onclick="yandexOpenPath(this.dataset.path)">${escapeHtml(p)}</a>`);
   });
   document.getElementById('yandexCrumbs').innerHTML = crumbs.join(' <span class="hint">›</span> ');
 }
 
+function yandexRenderSummary() {
+  const dirs = yandex.items.filter(i => i.type === 'dir');
+  const files = yandex.items.filter(i => i.type !== 'dir');
+  let total = files.reduce((s, f) => s + (f.size || 0), 0);
+  let known = true;
+  for (const d of dirs) {
+    const sz = yandex.sizes[yandexSizeKey(d.path)];
+    if (sz) total += sz.size; else known = false;
+  }
+  const parts = [];
+  if (dirs.length) parts.push(`${dirs.length} ta papka`);
+  if (files.length) parts.push(`${files.length} ta fayl`);
+  document.getElementById('yxSummary').textContent = yandex.items.length
+    ? `${parts.join(', ')} · jami ${known ? '' : '≥ '}${fmtBytes(total)}${known ? '' : ' (papkalar hisoblanmoqda…)'}` : '';
+}
+
 function yandexRenderTree() {
   const tree = document.getElementById('yandexTree');
-  if (!yandex.items.length) { tree.innerHTML = '<p class="hint">Bu papka bo\'sh.</p>'; return; }
-  tree.innerHTML = yandex.items.map((it, i) => {
+  if (!yandex.items.length) { tree.innerHTML = '<p class="hint" style="padding:14px;">Bu papka bo\'sh.</p>'; yandexRenderSummary(); return; }
+  const head = `<div class="yx-row yx-headrow">
+    <input type="checkbox" id="yandexSelectAll" onchange="yandexToggleAll(this.checked)" title="Hammasini belgilash">
+    <span class="yx-icon"></span><span class="yx-name">Nomi</span><span class="yx-size">Hajmi</span><span class="yx-dl"></span></div>`;
+  tree.innerHTML = head + yandex.items.map((it, i) => {
     if (it.type === 'dir') {
-      return `<div class="zip-row zip-folder">
+      const sz = yandex.sizes[yandexSizeKey(it.path)];
+      const info = sz ? `${sz.files} ta fayl${sz.folders ? ', ' + sz.folders + ' ta papka' : ''}` : '';
+      return `<div class="yx-row">
         <input type="checkbox" data-yx="${i}" onchange="yandexUpdateCount()">
-        <span class="zip-name yandex-row-open" data-path="${escapeHtml(it.path)}" onclick="yandexOpenPath(this.dataset.path)">📁 ${escapeHtml(it.name)}</span>
-        <span class="zip-size">›</span></div>`;
+        <span class="yx-icon">📁</span>
+        <span class="yx-name yx-dir" data-path="${escapeHtml(it.path)}" onclick="yandexOpenPath(this.dataset.path)">${escapeHtml(it.name)}
+          <small data-info-for="${escapeHtml(it.path)}">${info}</small></span>
+        ${yxSizeText(sz).replace('<span ', `<span data-size-for="${escapeHtml(it.path)}" `)}
+        <span class="yx-dl hint">›</span></div>`;
     }
-    const icon = it.kind === 'video' ? '🎬' : it.kind === 'zip' ? '🗜' : /\.(srt|vtt|txt)$/i.test(it.name) ? '📄' : '📎';
     const direct = `${API_BASE}/api/yandex/direct?link_id=${encodeURIComponent(yandex.link.id)}&path=${encodeURIComponent(it.path)}`;
-    return `<div class="zip-row">
+    return `<div class="yx-row">
       <input type="checkbox" data-yx="${i}" onchange="yandexUpdateCount()">
-      <span class="zip-name">${icon} ${escapeHtml(it.name)}</span>
-      <span class="zip-size">${fmtBytes(it.size)}</span>
-      <a class="zip-dl" title="Qurilmaga yuklab olish" href="${direct}" target="_blank" rel="noopener">⬇️</a>
+      <span class="yx-icon">${yxIcon(it)}</span>
+      <span class="yx-name">${escapeHtml(it.name)}</span>
+      <span class="yx-size">${fmtBytes(it.size)}</span>
+      <a class="yx-dl" title="Qurilmaga yuklab olish" href="${direct}" target="_blank" rel="noopener">⬇️</a>
     </div>`;
   }).join('');
+  yandexRenderSummary();
   yandexUpdateCount();
 }
 
@@ -6154,39 +6265,46 @@ function yandexChosen() {
 }
 
 function yandexToggleAll(checked) {
-  document.querySelectorAll('#yandexTree input[data-yx]').forEach(b => { b.checked = checked; });
+  document.querySelectorAll('#yandexTree input[type=checkbox]').forEach(b => { b.checked = checked; });
   yandexUpdateCount();
 }
 
 function yandexUpdateCount() {
   const chosen = yandexChosen();
-  const btn = document.getElementById('yandexDownloadBtn');
-  btn.disabled = chosen.length === 0;
-  const dirs = chosen.filter(c => c.type === 'dir').length;
-  const size = chosen.reduce((s, c) => s + (c.size || 0), 0);
+  const bar = document.getElementById('yxBar');
+  bar.classList.toggle('show', chosen.length > 0);
+  if (!chosen.length) return;
+  const dirs = chosen.filter(c => c.type === 'dir');
+  let size = chosen.filter(c => c.type !== 'dir').reduce((s, c) => s + (c.size || 0), 0);
+  let known = true;
+  for (const d of dirs) {
+    const sz = yandex.sizes[yandexSizeKey(d.path)];
+    if (sz) size += sz.size; else known = false;
+  }
   const parts = [];
-  if (chosen.length - dirs) parts.push(`${chosen.length - dirs} ta fayl, ${fmtBytes(size)}`);
-  if (dirs) parts.push(`${dirs} ta papka`);
-  btn.textContent = chosen.length ? `Bulutga yuklash (${parts.join(' + ')})` : 'Bulutga yuklash';
+  if (chosen.length - dirs.length) parts.push(`${chosen.length - dirs.length} ta fayl`);
+  if (dirs.length) parts.push(`${dirs.length} ta papka`);
+  document.getElementById('yxBarText').innerHTML = `Tanlandi: <b>${parts.join(' + ')}</b> · ${known ? '' : '≥ '}${fmtBytes(size)}`;
 }
 
 async function yandexDownload() {
   const items = yandexChosen().map(c => ({ path: c.path, type: c.type, name: c.name, size: c.size }));
   if (!items.length) return;
   setStatus('yandexStatus', 'Navbatga qo\'yilmoqda (papkalar ichi o\'qilmoqda)...', '');
-  document.getElementById('yandexDownloadBtn').disabled = true;
+  const btn = document.getElementById('yandexDownloadBtn');
+  btn.disabled = true;
   try {
     const r = await apiFetch('/api/yandex/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ link_id: yandex.link.id, items }),
     });
-    setStatus('yandexStatus', `✓ ${r.count} ta fayl (${fmtBytes(r.total_size)}) Bulutga yuklash navbatiga qo'yildi. Jarayon Bulut sahifasida ko'rinadi.`, 'ok');
+    setStatus('yandexStatus', `✓ ${r.count} ta fayl (${fmtBytes(r.total_size)}) Bulutga yuklash navbatiga qo'yildi. Jarayonni Bulut sahifasida ko'rasiz.`, 'ok');
     yandexToggleAll(false);
-    document.getElementById('yandexSelectAll').checked = false;
     loadYandexDownloads();
   } catch (e) {
     setStatus('yandexStatus', 'Xato: ' + e.message, 'err');
-    yandexUpdateCount();
+  } finally {
+    btn.disabled = false;
   }
 }
 

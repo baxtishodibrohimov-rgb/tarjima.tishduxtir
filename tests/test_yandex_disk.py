@@ -140,6 +140,9 @@ def test_links_and_browse_endpoints(client):
     # Ikkinchi marta qo'shilsa - takrorlanmaydi.
     assert client.post("/api/yandex/links", data={"url": LINK}).json()["id"] == link["id"]
     assert [l["id"] for l in client.get("/api/yandex/links").json()] == [link["id"]]
+    # Faqat bitta havola saqlanadi: boshqasini qo'shish uchun avval eskisini o'chirish kerak.
+    other = client.post("/api/yandex/links", data={"url": LINK + "/single"})
+    assert other.status_code == 409 and "o'chiring" in other.json()["detail"]
 
     root = client.get("/api/yandex/list", params={"link_id": link["id"]}).json()
     assert [i["name"] for i in root["items"]] == ["1-modul", "arxiv.zip"]
@@ -227,3 +230,28 @@ def test_regular_user_cannot_use_yandex(client):
     with TestClient(app_module.app) as c:
         assert c.post("/api/auth/login", json={"username": "yandex_user", "password": "parol-12345"}).status_code == 200
         assert c.get("/api/yandex/links").status_code == 403
+
+
+def test_folder_size_counts_everything_inside(client):
+    link = client.get("/api/yandex/links").json()[0]
+    yandex_disk._size_cache.clear()
+    before = STATE["page_requests"]
+    r = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul"}).json()
+    sub = FILES["/1-modul/1-dars.mp4"], FILES["/1-modul/izoh.txt"], FILES["/1-modul/ichki/qoshimcha.srt"]
+    assert r == {"size": sum(len(x) for x in sub), "files": 3, "folders": 1, "partial": False}
+    root = client.get("/api/yandex/size", params={"link_id": link["id"]}).json()
+    assert root["size"] == sum(len(v) for v in FILES.values()) and root["files"] == 4
+    # Ichki papka natijalari keshdan olinadi - qayta so'ralsa Yandex'ga murojaat yo'q.
+    used = STATE["page_requests"]
+    assert used > before
+    client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul/ichki"})
+    assert STATE["page_requests"] == used
+
+
+def test_delete_then_add_new_link(client):
+    link = client.get("/api/yandex/links").json()[0]
+    assert client.delete(f"/api/yandex/links/{link['id']}").status_code == 200
+    assert client.get("/api/yandex/links").json() == []
+    new = client.post("/api/yandex/links", data={"url": LINK + "/single"})
+    assert new.status_code == 200
+    assert [l["url"] for l in client.get("/api/yandex/links").json()] == [LINK + "/single"]
