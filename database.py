@@ -461,6 +461,22 @@ def init_db():
                 chat_id INTEGER,
                 created_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS yandex_downloads (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT,
+                link_name TEXT,
+                public_key TEXT,
+                path TEXT,
+                name TEXT,
+                size INTEGER DEFAULT 0,
+                downloaded INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'queued',
+                error TEXT,
+                cloud_file_id TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_yandex_downloads_owner ON yandex_downloads(owner_id, status);
             CREATE TABLE IF NOT EXISTS idea_bot_states (
                 user_id TEXT PRIMARY KEY,
                 state TEXT,

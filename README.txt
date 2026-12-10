@@ -242,6 +242,20 @@ ESKI VERSIYADAN FARQI
 - Yuqorida kichik server holati indikatori (🟢/🔴) va tezkor "API"/"Aysha"
   sozlash tugmalari qo'shildi.
 
+BULUT -> YANDEX DISK
+----------------------
+Bulut sahifasidagi "Yandex Disk" kartasi Yandex Disk papkasining OCHIQ havolasini
+(https://disk.yandex.ru/d/...) ochadi - login/token kerak emas, faqat super-admin uchun.
+  - Havola bir marta qo'shiladi (nom berish mumkin), keyin bosib ochiladi.
+  - Papkalar ichma-ich ko'riladi; fayl yoki papka belgilanib "Bulutga yuklash" bosiladi
+    (papka belgilansa ichidagi hamma fayllar, bir martada <= 2000 ta).
+  - Yuklash serverda fonda, bir vaqtda 2 ta fayl. Uzilsa yoki server qayta ishga tushsa
+    .part fayldan davom etadi (HTTP Range). Holat Bulut sahifasida ko'rinadi.
+  - Bulutdagi nom: papka + fayl ("1-modul - 1-dars.mp4"); video -> thumbnail bilan,
+    zip -> "Ichini ko'rish" bilan.
+  - ⬇️ - faylni serverga emas, to'g'ridan-to'g'ri qurilmaga yuklab olish.
+  - Server cloud-api.yandex.net va downloader.disk.yandex.ru ga chiqa olishi kerak.
+
 RUSCHA O'RGANISH: SO'ZLAR VA INTRO
 -------------------------------------
 Learning SRT'ni foydalanuvchi o'zi tayyorlaydi. So'zlar blokning VAQT

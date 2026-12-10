@@ -35,6 +35,7 @@ import worker
 import ideaflow_bot
 import bot_section
 import cloud_zip
+import yandex_disk
 from storage import (VIDEOS_DIR, RESULTS_DIR, UPLOADS_DIR, CHUNKS_DIR, SPLIT_DIR, CLOUD_DIR, MAX_UPLOAD_SIZE, ADMIN_TOKEN,
                       UPLOAD_CHUNK_SIZE, CHUNK_SECONDS, MAX_WHISPER_CONCURRENCY, MAX_ACTIVE_VIDEO_JOBS,
                       MAX_ACTIVE_TTS_JOBS, REPETITION_THRESHOLD, DARSLIK_API_KEY,
@@ -108,6 +109,7 @@ def range_file_response(request: Request, path: Path, media_type: str):
 app = FastAPI(title="Darslik Studiyasi - Cloud")
 app.include_router(bot_section.router)
 app.include_router(cloud_zip.router)
+app.include_router(yandex_disk.router)
 
 # Diqqat: production uchun bu yerga faqat o'zingizning sayt manzilingizni yozing
 app.add_middleware(
@@ -162,6 +164,7 @@ async def on_startup():
         asyncio.create_task(telegram_bot.poll_updates())
     bot_section.recover_interrupted_uploads()
     cloud_zip.recover_interrupted()
+    yandex_disk.start()
     ideaflow_bot.start()
 
 

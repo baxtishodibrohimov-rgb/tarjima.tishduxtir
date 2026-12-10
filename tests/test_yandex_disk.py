@@ -1,0 +1,229 @@
+"""Bulut -> Yandex Disk: ochiq havola, papkalarni ko'rish, Bulutga yuklab olish.
+
+Haqiqiy Yandex o'rniga httpx.MockTransport bilan soxta API ishlatiladi."""
+import asyncio
+import io
+import json
+import zipfile
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+import app as app_module
+import auth
+import database as db
+import yandex_disk
+
+LINK = "https://disk.yandex.ru/d/AbCdEf123"
+DL_HOST = "https://downloader.disk.yandex.ru"
+
+ZIP_BYTES = io.BytesIO()
+with zipfile.ZipFile(ZIP_BYTES, "w") as _zf:
+    _zf.writestr("a.txt", "salom")
+ZIP_BYTES = ZIP_BYTES.getvalue()
+
+FILES = {
+    "/1-modul/1-dars.mp4": b"V" * 3000,
+    "/1-modul/izoh.txt": b"matn",
+    "/1-modul/ichki/qoshimcha.srt": b"1\n00:00:00,000 --> 00:00:01,000\nHi\n",
+    "/arxiv.zip": ZIP_BYTES,
+}
+DIRS = {"/": ["/1-modul", "/arxiv.zip"], "/1-modul": ["/1-modul/1-dars.mp4", "/1-modul/izoh.txt", "/1-modul/ichki"],
+        "/1-modul/ichki": ["/1-modul/ichki/qoshimcha.srt"]}
+STATE = {"range_requests": [], "fail_once": set(), "page_requests": 0}
+
+
+def _resource(path):
+    name = path.rsplit("/", 1)[-1] or "Kurs"
+    if path in DIRS:
+        return {"type": "dir", "name": name, "path": path}
+    return {"type": "file", "name": name, "path": path, "size": len(FILES[path])}
+
+
+def handler(request: httpx.Request) -> httpx.Response:
+    url = str(request.url)
+    q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+    if url.startswith(DL_HOST):
+        path = q["p"]
+        data = FILES[path]
+        rng = request.headers.get("range")
+        if path in STATE["fail_once"]:
+            STATE["fail_once"].discard(path)
+            return httpx.Response(200, content=data[:1000], headers={"content-length": str(len(data))})
+        if rng:
+            STATE["range_requests"].append(rng)
+            start = int(rng.split("=")[1].rstrip("-"))
+            return httpx.Response(206, content=data[start:])
+        return httpx.Response(200, content=data)
+    if q.get("public_key") not in (LINK, LINK + "/single"):
+        return httpx.Response(404, json={"description": "Resource not found."})
+    if q.get("public_key") == LINK + "/single":
+        if urlparse(url).path.endswith("/download"):
+            return httpx.Response(200, json={"href": f"{DL_HOST}/get?p=/arxiv.zip"})
+        return httpx.Response(200, json={"type": "file", "name": "arxiv.zip", "size": len(ZIP_BYTES)})
+    path = q.get("path", "/")
+    if path not in DIRS and path not in FILES:
+        return httpx.Response(404, json={"description": "Resource not found."})
+    if urlparse(url).path.endswith("/download"):
+        return httpx.Response(200, json={"href": f"{DL_HOST}/get?p={path}"})
+    res = _resource(path)
+    if res["type"] == "dir":
+        STATE["page_requests"] += 1
+        children = DIRS[path]
+        offset, limit = int(q.get("offset", 0)), int(q.get("limit", 20))
+        # Sahifalashni tekshirish uchun har sahifada ko'pi bilan 2 ta element.
+        page = children[offset:offset + min(limit, 2)]
+        res["_embedded"] = {"items": [_resource(c) for c in page], "total": len(children),
+                            "offset": offset, "limit": limit}
+    return httpx.Response(200, json=res)
+
+
+def mock_client(**kw):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+
+@pytest.fixture(autouse=True)
+def _mock(monkeypatch):
+    monkeypatch.setattr(yandex_disk, "_client", mock_client)
+    monkeypatch.setattr(yandex_disk.asyncio, "sleep", _no_sleep)
+
+
+async def _no_sleep(*_):
+    return None
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(app_module.app) as c:
+        assert c.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"}).status_code == 200
+        yield c
+
+
+def test_normalize_link():
+    assert yandex_disk.normalize_link("disk.yandex.ru/d/x") == "https://disk.yandex.ru/d/x"
+    assert yandex_disk.normalize_link("https://yadi.sk/d/x") == "https://yadi.sk/d/x"
+    assert yandex_disk.normalize_link("https://disk.360.yandex.ru/d/x")
+    for bad in ("https://example.com/d/x", "https://disk.yandex.ru.evil.com/x", "ftp://disk.yandex.ru/x", ""):
+        with pytest.raises(HTTPException):
+            yandex_disk.normalize_link(bad)
+
+
+def test_list_dir_paginates_and_sorts_folders_first():
+    async def run():
+        async with mock_client() as c:
+            return await yandex_disk.list_dir(c, LINK, "/1-modul")
+    listing = asyncio.run(run())
+    assert [i["name"] for i in listing["items"]] == ["ichki", "1-dars.mp4", "izoh.txt"]
+    assert [i["kind"] for i in listing["items"]] == ["dir", "video", "file"]
+
+
+def test_single_file_link():
+    async def run():
+        async with mock_client() as c:
+            return await yandex_disk.list_dir(c, LINK + "/single")
+    listing = asyncio.run(run())
+    assert listing["type"] == "file"
+    assert listing["items"] == [{"name": "arxiv.zip", "path": "", "type": "file", "size": len(ZIP_BYTES),
+                                 "modified": None, "kind": "zip"}]
+
+
+def test_links_and_browse_endpoints(client):
+    assert client.post("/api/yandex/links", data={"url": "https://example.com/x"}).status_code == 400
+    assert client.post("/api/yandex/links", data={"url": "https://disk.yandex.ru/d/missing"}).status_code == 404
+    r = client.post("/api/yandex/links", data={"url": LINK, "name": "Kurslar"})
+    assert r.status_code == 200, r.text
+    link = r.json()
+    assert link["name"] == "Kurslar"
+    # Ikkinchi marta qo'shilsa - takrorlanmaydi.
+    assert client.post("/api/yandex/links", data={"url": LINK}).json()["id"] == link["id"]
+    assert [l["id"] for l in client.get("/api/yandex/links").json()] == [link["id"]]
+
+    root = client.get("/api/yandex/list", params={"link_id": link["id"]}).json()
+    assert [i["name"] for i in root["items"]] == ["1-modul", "arxiv.zip"]
+    sub = client.get("/api/yandex/list", params={"link_id": link["id"], "path": "/1-modul/ichki"}).json()
+    assert [i["path"] for i in sub["items"]] == ["/1-modul/ichki/qoshimcha.srt"]
+
+    direct = client.get("/api/yandex/direct", params={"link_id": link["id"], "path": "/1-modul/izoh.txt"},
+                        follow_redirects=False)
+    assert direct.status_code == 302 and direct.headers["location"].startswith(DL_HOST)
+
+    renamed = client.post(f"/api/yandex/links/{link['id']}/rename", data={"name": "Yangi"}).json()
+    assert renamed["name"] == "Yangi"
+    assert client.get("/api/yandex/list", params={"link_id": "yoq"}).status_code == 404
+
+
+def test_download_folder_into_cloud(client, monkeypatch):
+    # Fon ishchisini o'chirib, yuklashni testning o'zida bajaramiz.
+    monkeypatch.setattr(yandex_disk, "_enqueue", lambda _id: None)
+    link = client.post("/api/yandex/links", data={"url": LINK}).json()
+    r = client.post("/api/yandex/download", json={"link_id": link["id"], "items": [
+        {"path": "/1-modul", "type": "dir", "name": "1-modul"},
+        {"path": "/arxiv.zip", "type": "file", "name": "arxiv.zip", "size": len(ZIP_BYTES)},
+        {"path": "/1-modul/izoh.txt", "type": "file", "name": "izoh.txt", "size": 4},  # papka ichida ham bor
+    ]})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 4
+    # Navbatdagi fayllarni qayta tanlash - takrorlanmaydi.
+    again = client.post("/api/yandex/download", json={"link_id": link["id"], "items": [
+        {"path": "/arxiv.zip", "type": "file", "name": "arxiv.zip"}]})
+    assert again.status_code == 400
+
+    rows = client.get("/api/yandex/downloads").json()
+    assert {x["status"] for x in rows} == {"queued"}
+    STATE["fail_once"].add("/1-modul/1-dars.mp4")  # birinchi urinishda uzilib qoladi -> Range bilan davom
+
+    async def run_all():
+        for x in rows:
+            await yandex_disk.run_download(x["id"])
+    asyncio.run(run_all())
+
+    rows = {x["path"]: x for x in client.get("/api/yandex/downloads").json()}
+    assert {x["status"] for x in rows.values()} == {"done"}, rows
+    assert "bytes=1000-" in STATE["range_requests"]
+
+    cloud = {f["id"]: f for f in client.get("/api/cloud-files").json()}
+    video = cloud[rows["/1-modul/1-dars.mp4"]["cloud_file_id"]]
+    assert video["kind"] == "video" and video["original_name"] == "1-modul - 1-dars.mp4"
+    assert video["file_size"] == 3000
+    z = cloud[rows["/arxiv.zip"]["cloud_file_id"]]
+    assert z["kind"] == "zip" and z["zip_entry_count"] == 1
+    srt = cloud[rows["/1-modul/ichki/qoshimcha.srt"]["cloud_file_id"]]
+    assert srt["kind"] == "file" and srt["original_name"] == "ichki - qoshimcha.srt"
+    f = db.fetchone("SELECT path FROM cloud_files WHERE id = ?", (video["id"],))
+    assert open(f["path"], "rb").read() == FILES["/1-modul/1-dars.mp4"]
+
+    # Tugaganlarni tozalash - Bulutdagi fayllar qoladi.
+    assert client.delete("/api/yandex/downloads").status_code == 200
+    assert client.get("/api/yandex/downloads").json() == []
+    assert video["id"] in {f["id"] for f in client.get("/api/cloud-files").json()}
+
+
+def test_missing_file_marks_error_and_retry(client, monkeypatch):
+    monkeypatch.setattr(yandex_disk, "_enqueue", lambda _id: None)
+    admin = db.fetchone("SELECT id FROM users WHERE role = 'superadmin'")
+    did = db.new_id()
+    db.execute("INSERT INTO yandex_downloads (id, owner_id, link_name, public_key, path, name, size, downloaded, "
+               "status, created_at, updated_at) VALUES (?, ?, 'x', ?, '/yoq.mp4', 'yoq.mp4', 10, 0, 'queued', ?, ?)",
+               (did, admin["id"], LINK, db.now(), db.now()))
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "error" and "topilmadi" in row["error"]
+    assert client.post(f"/api/yandex/downloads/{did}/retry").status_code == 200
+    assert db.fetchone("SELECT status FROM yandex_downloads WHERE id = ?", (did,))["status"] == "queued"
+    assert client.delete(f"/api/yandex/downloads/{did}").status_code == 200
+    assert db.fetchone("SELECT status FROM yandex_downloads WHERE id = ?", (did,))["status"] == "cancelled"
+
+
+def test_regular_user_cannot_use_yandex(client):
+    user = db.fetchone("SELECT id FROM users WHERE username = 'yandex_user'")
+    if not user:
+        uid = db.new_id()
+        db.execute("INSERT INTO users (id, username, password_hash, role, quota_bytes, active, created_at, "
+                   "updated_at) VALUES (?, 'yandex_user', ?, 'user', 1000, 1, ?, ?)",
+                   (uid, auth.hash_password("parol-12345"), db.now(), db.now()))
+    with TestClient(app_module.app) as c:
+        assert c.post("/api/auth/login", json={"username": "yandex_user", "password": "parol-12345"}).status_code == 200
+        assert c.get("/api/yandex/links").status_code == 403
