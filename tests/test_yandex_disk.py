@@ -338,3 +338,19 @@ def test_delete_then_add_new_link(client):
     new = client.post("/api/yandex/links", data={"url": LINK + "/single"})
     assert new.status_code == 200
     assert [l["url"] for l in client.get("/api/yandex/links").json()] == [LINK + "/single"]
+
+
+def test_long_cyrillic_name_fits_on_disk(client, monkeypatch):
+    """Papka va fayl nomi uzun (kirillcha) bo'lsa ham - "File name too long" bo'lmaydi."""
+    folder = "Модуль 2. Методы рентгенологической оценки. Анализ зоны имплантации"
+    path = f"/{folder}/{folder} часть 3 " + "очень длинное название " * 6 + ".mp4"
+    monkeypatch.setitem(FILES, path, b"v" * 50)
+    did = _queued_row(path, 50)
+    monkeypatch.setattr(app_module, "_generate_cloud_thumbnail", lambda *a: None)
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "done", row["error"]
+    f = db.fetchone("SELECT * FROM cloud_files WHERE id = ?", (row["cloud_file_id"],))
+    assert len(f["filename"].encode("utf-8")) <= 200 and f["filename"].endswith(".mp4")
+    assert f["filename"].startswith(folder + " часть 3")  # papka nomi takrorlanmadi
+    assert open(f["path"], "rb").read() == b"v" * 50

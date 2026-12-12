@@ -123,8 +123,25 @@ def has_space_for(extra_bytes: int) -> bool:
     return True
 
 
+MAX_NAME_BYTES = 200  # Linux chegarasi 255 bayt; kirill harfi 2 bayt oladi
+
+
+def fit_name(name: str, max_bytes: int = MAX_NAME_BYTES) -> str:
+    """Juda uzun nomni kengaytmasini saqlagan holda baytlar bo'yicha qisqartiradi
+    (aks holda diskka yozishda "File name too long" xatosi chiqadi)."""
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext.encode("utf-8")) > 16:
+        stem, ext = name, ""
+    ext = ("." + ext) if ext else ""
+    budget = max_bytes - len(ext.encode("utf-8")) - 1
+    short = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip(" .-_")
+    return (short or "file") + ext
+
+
 def safe_name(name: str) -> str:
     """Path traversal himoyasi - faqat fayl nomini oladi, kataloglarni olib tashlaydi."""
     name = Path(name or "file").name
     name = name.replace("..", "_")
-    return name or "file"
+    return fit_name(name) if name else "file"
