@@ -476,6 +476,15 @@ def init_db():
                 created_at TEXT,
                 updated_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS yandex_sizes (
+                public_key TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER DEFAULT 0,
+                files INTEGER DEFAULT 0,
+                folders INTEGER DEFAULT 0,
+                computed_at TEXT,
+                PRIMARY KEY (public_key, path)
+            );
             CREATE INDEX IF NOT EXISTS idx_yandex_downloads_owner ON yandex_downloads(owner_id, status);
             CREATE TABLE IF NOT EXISTS idea_bot_states (
                 user_id TEXT PRIMARY KEY,

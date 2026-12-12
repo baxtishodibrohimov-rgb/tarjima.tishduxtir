@@ -148,6 +148,7 @@
   .yx-crumbs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; font-size:14px; margin:4px 0 10px; }
   .yx-crumbs a { cursor:pointer; color:var(--accent); text-decoration:none; }
   .yx-summary { font-size:13px; color:var(--muted); margin-bottom:8px; }
+  .yx-refresh { cursor:pointer; color:var(--accent); margin-left:6px; white-space:nowrap; }
   .yx-list { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; }
   .yx-row { display:flex; align-items:center; gap:12px; padding:11px 14px; border-bottom:1px solid var(--line); font-size:14.5px; }
   .yx-row:last-child { border-bottom:none; }
@@ -6168,6 +6169,9 @@ async function yandexOpenPath(path) {
     const data = await apiFetch(`/api/yandex/list?link_id=${encodeURIComponent(yandex.link.id)}&path=${encodeURIComponent(path)}`);
     if (token !== yandex.listToken) return;
     yandex.items = data.items;
+    for (const it of data.items) {
+      if (it.type === 'dir' && it.dir_size) yandex.sizes[yandexSizeKey(it.path)] = it.dir_size;
+    }
     yandexRenderTree();
     yandexLoadFolderSizes(token);
   } catch (e) {
@@ -6224,8 +6228,34 @@ function yandexRenderSummary() {
   const parts = [];
   if (dirs.length) parts.push(`${dirs.length} ta papka`);
   if (files.length) parts.push(`${files.length} ta fayl`);
-  document.getElementById('yxSummary').textContent = yandex.items.length
-    ? `${parts.join(', ')} · jami ${known ? '' : '≥ '}${fmtBytes(total)}${known ? '' : ' (papkalar hisoblanmoqda…)'}` : '';
+  const dates = dirs.map(d => (yandex.sizes[yandexSizeKey(d.path)] || {}).computed_at).filter(Boolean).sort();
+  const when = dates.length ? ` · hajmlar ${yandexFmtDate(dates[0])} holatiga` : '';
+  const refresh = dirs.length && known
+    ? ` <a class="yx-refresh" onclick="yandexRefreshSizes()" title="Diskka yangi narsa qo'shilgan bo'lsa, papkalar hajmini qaytadan hisoblash">🔄 Qayta hisoblash</a>` : '';
+  document.getElementById('yxSummary').innerHTML = yandex.items.length
+    ? `${parts.join(', ')} · jami ${known ? '' : '≥ '}${fmtBytes(total)}${known ? escapeHtml(when) : ' (papkalar hisoblanmoqda…)'}${refresh}` : '';
+}
+
+function yandexFmtDate(iso) {
+  // Bazadagi vaqt UTC, lekin mintaqa belgisisiz - brauzer mahalliy vaqtga o'girsin.
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
+  if (isNaN(d)) return '';
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function yandexRefreshSizes() {
+  const path = yandex.path;
+  const token = yandex.listToken;
+  for (const it of yandex.items) if (it.type === 'dir') delete yandex.sizes[yandexSizeKey(it.path)];
+  yandexRenderTree();
+  try {
+    // Joriy papka butunligicha (ichidagilari bilan) qayta hisoblanadi; keyin ichki papkalar keshdan olinadi.
+    await apiFetch(`/api/yandex/size?link_id=${encodeURIComponent(yandex.link.id)}&path=${encodeURIComponent(path)}&refresh=1`);
+  } catch (e) {
+    setStatus('yandexStatus', 'Xato: ' + e.message, 'err');
+  }
+  if (token === yandex.listToken) yandexLoadFolderSizes(token);
 }
 
 function yandexRenderTree() {

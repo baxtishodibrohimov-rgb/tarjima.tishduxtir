@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import time
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse
@@ -138,20 +137,80 @@ async def list_dir(client: httpx.AsyncClient, public_key: str, path: str = "") -
     return {**info, "items": items}
 
 
-SIZE_CACHE_SEC = 15 * 60
-SIZE_MAX_FOLDERS = 3000
-_size_cache: dict = {}
+SIZE_MAX_FOLDERS = 5000
 _size_sem = asyncio.Semaphore(6)
+_inflight: dict = {}
+_precompute_tasks: dict = {}
+
+
+def cached_size(public_key: str, path: str):
+    r = db.fetchone("SELECT size, files, folders, computed_at FROM yandex_sizes WHERE public_key = ? AND path = ?",
+                    (public_key, path or ""))
+    if not r:
+        return None
+    return {"size": r["size"], "files": r["files"], "folders": r["folders"], "partial": False,
+            "computed_at": r["computed_at"]}
+
+
+def cached_sizes_for(public_key: str, paths: list) -> dict:
+    if not paths:
+        return {}
+    out = {}
+    for i in range(0, len(paths), 500):
+        part = paths[i:i + 500]
+        rows = db.fetchall(f"SELECT path, size, files, folders, computed_at FROM yandex_sizes WHERE public_key = ? "
+                           f"AND path IN ({','.join('?' * len(part))})", [public_key] + part)
+        for r in rows:
+            out[r["path"]] = {"size": r["size"], "files": r["files"], "folders": r["folders"], "partial": False,
+                              "computed_at": r["computed_at"]}
+    return out
+
+
+def _store_size(public_key: str, path: str, result: dict):
+    db.execute("INSERT INTO yandex_sizes (public_key, path, size, files, folders, computed_at) VALUES (?, ?, ?, ?, ?, ?) "
+               "ON CONFLICT(public_key, path) DO UPDATE SET size = excluded.size, files = excluded.files, "
+               "folders = excluded.folders, computed_at = excluded.computed_at",
+               (public_key, path or "", result["size"], result["files"], result["folders"], db.now()))
+
+
+def forget_sizes(public_key: str, path: str = ""):
+    """Shu papka, uning ichidagilari va ota-papkalarining saqlangan hajmini o'chiradi."""
+    path = path or ""
+    if not path:
+        db.execute("DELETE FROM yandex_sizes WHERE public_key = ?", (public_key,))
+        return
+    db.execute("DELETE FROM yandex_sizes WHERE public_key = ? AND (path = ? OR path LIKE ?)",
+               (public_key, path, path.rstrip("/") + "/%"))
+    parent = path.rstrip("/")
+    while parent:
+        parent = parent.rsplit("/", 1)[0]
+        db.execute("DELETE FROM yandex_sizes WHERE public_key = ? AND path = ?", (public_key, parent))
 
 
 async def dir_size(client: httpx.AsyncClient, public_key: str, path: str = "", _budget: dict = None) -> dict:
     """{"size", "files", "folders", "partial"} - papka ichidagi hamma narsa bilan.
-    Ichki papkalar parallel hisoblanadi; natija (va ichki papkalarniki) keshga yoziladi."""
-    key = (public_key, path or "")
-    cached = _size_cache.get(key)
-    now = time.monotonic()
-    if cached and now - cached[0] < SIZE_CACHE_SEC:
-        return cached[1]
+    Yandex API papka hajmini bermaydi - ichidagilar yig'ib hisoblanadi. Natija (har bir
+    ichki papkaniki ham) bazaga yoziladi va qayta so'ralmaydi: faqat foydalanuvchi
+    "Qayta hisoblash"ni bossa (forget_sizes) yangidan hisoblanadi."""
+    path = path or ""
+    cached = cached_size(public_key, path)
+    if cached:
+        return cached
+    key = (public_key, path)
+    if key in _inflight:
+        return await asyncio.shield(_inflight[key])
+    task = asyncio.ensure_future(_compute_dir_size(client, public_key, path, _budget))
+    _inflight[key] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if task.done():
+            _inflight.pop(key, None)
+        else:
+            task.add_done_callback(lambda _t: _inflight.pop(key, None))
+
+
+async def _compute_dir_size(client, public_key: str, path: str, _budget: dict = None) -> dict:
     budget = _budget if _budget is not None else {"folders": SIZE_MAX_FOLDERS}
     budget["folders"] -= 1
     async with _size_sem:
@@ -173,8 +232,25 @@ async def dir_size(client: httpx.AsyncClient, public_key: str, path: str = "", _
                 result[k] += sub[k]
             result["partial"] = result["partial"] or sub["partial"]
     if not result["partial"]:
-        _size_cache[key] = (now, result)
+        _store_size(public_key, path, result)
+        result["computed_at"] = db.now()
     return result
+
+
+def start_precompute(public_key: str):
+    """Havola qo'shilganda butun diskning hajmini fonda bir marta hisoblab qo'yadi."""
+    old = _precompute_tasks.get(public_key)
+    if old and not old.done():
+        return
+
+    async def run():
+        try:
+            async with _client() as client:
+                await dir_size(client, public_key, "")
+        except Exception:
+            traceback.print_exc()
+
+    _precompute_tasks[public_key] = asyncio.ensure_future(run())
 
 
 async def collect_files(client: httpx.AsyncClient, public_key: str, chosen: list) -> list:
@@ -246,6 +322,7 @@ async def add_link_endpoint(url: str = Form(...), name: str = Form("")):
     link = {"id": db.new_id(), "url": url, "name": (name or "").strip()[:100] or listing["name"]}
     links.append(link)
     _save_links(owner_id, links)
+    start_precompute(url)
     return link
 
 
@@ -264,7 +341,14 @@ async def rename_link_endpoint(link_id: str, name: str = Form(...)):
 @router.delete("/links/{link_id}")
 async def delete_link_endpoint(link_id: str):
     owner_id = auth.current_user_id()
-    _save_links(owner_id, [l for l in get_links(owner_id) if l["id"] != link_id])
+    links = get_links(owner_id)
+    removed = [l for l in links if l["id"] == link_id]
+    _save_links(owner_id, [l for l in links if l["id"] != link_id])
+    for l in removed:
+        task = _precompute_tasks.pop(l["url"], None)
+        if task and not task.done():
+            task.cancel()
+        forget_sizes(l["url"])
     return {"ok": True}
 
 
@@ -273,14 +357,23 @@ async def list_endpoint(link_id: str, path: str = ""):
     link = _link(auth.current_user_id(), link_id)
     async with _client() as client:
         listing = await list_dir(client, link["url"], path)
+    # Saqlangan papka hajmlari ro'yxatning o'zida keladi - qayta so'rash shart emas.
+    sizes = cached_sizes_for(link["url"], [it["path"] for it in listing["items"] if it["type"] == "dir"])
+    for it in listing["items"]:
+        if it["type"] == "dir" and it["path"] in sizes:
+            it["dir_size"] = sizes[it["path"]]
+    if not cached_size(link["url"], ""):
+        start_precompute(link["url"])
     return {"link": link, "path": path, **listing}
 
 
 @router.get("/size")
-async def size_endpoint(link_id: str, path: str = ""):
-    """Papkaning to'liq hajmi (ichma-ich hamma fayllar). Yandex API papka hajmini
-    bermaydi - ichidagilar yig'ib hisoblanadi va SIZE_CACHE_SEC davomida eslab qolinadi."""
+async def size_endpoint(link_id: str, path: str = "", refresh: bool = False):
+    """Papkaning to'liq hajmi (ichma-ich hamma fayllar). Bir marta hisoblanib bazada
+    saqlanadi; refresh=1 - shu papka (ichidagilari bilan) qaytadan hisoblanadi."""
     link = _link(auth.current_user_id(), link_id)
+    if refresh:
+        forget_sizes(link["url"], path)
     async with _client() as client:
         return await dir_size(client, link["url"], path)
 

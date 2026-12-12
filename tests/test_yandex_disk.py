@@ -234,24 +234,52 @@ def test_regular_user_cannot_use_yandex(client):
 
 def test_folder_size_counts_everything_inside(client):
     link = client.get("/api/yandex/links").json()[0]
-    yandex_disk._size_cache.clear()
-    before = STATE["page_requests"]
+    yandex_disk.forget_sizes(LINK)
     r = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul"}).json()
     sub = FILES["/1-modul/1-dars.mp4"], FILES["/1-modul/izoh.txt"], FILES["/1-modul/ichki/qoshimcha.srt"]
-    assert r == {"size": sum(len(x) for x in sub), "files": 3, "folders": 1, "partial": False}
+    assert (r["size"], r["files"], r["folders"], r["partial"]) == (sum(len(x) for x in sub), 3, 1, False)
     root = client.get("/api/yandex/size", params={"link_id": link["id"]}).json()
     assert root["size"] == sum(len(v) for v in FILES.values()) and root["files"] == 4
-    # Ichki papka natijalari keshdan olinadi - qayta so'ralsa Yandex'ga murojaat yo'q.
+
+
+def test_sizes_are_saved_and_not_recounted(client):
+    link = client.get("/api/yandex/links").json()[0]
+    client.get("/api/yandex/size", params={"link_id": link["id"]})
+    # Bazada saqlangan: qayta so'ralsa ham, ro'yxat ochilsa ham Yandex'dagi papkalar qayta sanalmaydi.
     used = STATE["page_requests"]
-    assert used > before
     client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul/ichki"})
     assert STATE["page_requests"] == used
+    root = client.get("/api/yandex/list", params={"link_id": link["id"]}).json()
+    assert STATE["page_requests"] == used + 1  # faqat ro'yxatning o'zi
+    modul = next(i for i in root["items"] if i["name"] == "1-modul")
+    assert modul["dir_size"]["files"] == 3 and modul["dir_size"]["computed_at"]
+    assert db.fetchone("SELECT COUNT(*) n FROM yandex_sizes WHERE public_key = ?", (LINK,))["n"] == 3
+
+    # "Qayta hisoblash": diskka yangi fayl qo'shildi - refresh bilan yangi hajm.
+    FILES["/1-modul/ichki/yangi.mp4"] = b"N" * 500
+    DIRS["/1-modul/ichki"].append("/1-modul/ichki/yangi.mp4")
+    try:
+        stale = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul"}).json()
+        assert stale["files"] == 3
+        fresh = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul",
+                                                       "refresh": 1}).json()
+        assert fresh["files"] == 4
+        # Ota-papka (ildiz) ham eskirgan deb o'chirildi va yangidan hisoblanadi.
+        root = client.get("/api/yandex/size", params={"link_id": link["id"]}).json()
+        assert root["files"] == 5
+    finally:
+        del FILES["/1-modul/ichki/yangi.mp4"]
+        DIRS["/1-modul/ichki"].remove("/1-modul/ichki/yangi.mp4")
+        yandex_disk.forget_sizes(LINK)
 
 
 def test_delete_then_add_new_link(client):
     link = client.get("/api/yandex/links").json()[0]
+    client.get("/api/yandex/size", params={"link_id": link["id"]})
     assert client.delete(f"/api/yandex/links/{link['id']}").status_code == 200
     assert client.get("/api/yandex/links").json() == []
+    # Havola o'chirilganda uning saqlangan hajmlari ham o'chadi.
+    assert db.fetchone("SELECT COUNT(*) n FROM yandex_sizes WHERE public_key = ?", (LINK,))["n"] == 0
     new = client.post("/api/yandex/links", data={"url": LINK + "/single"})
     assert new.status_code == 200
     assert [l["url"] for l in client.get("/api/yandex/links").json()] == [LINK + "/single"]
