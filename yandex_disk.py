@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse
@@ -557,8 +558,20 @@ async def run_download(download_id: str, client: httpx.AsyncClient = None):
         if last_error:
             _update(download_id, status="error", error=str(last_error)[:500])
             return
-        cloud_id = await asyncio.to_thread(_finish, r, part)
+        try:
+            cloud_id, kind, dest_path = await asyncio.to_thread(_finish, r, part)
+        except Exception as e:
+            traceback.print_exc()
+            _update(download_id, status="error", error=f"Bulutga saqlab bo'lmadi: {type(e).__name__}: {e}"[:500])
+            return
+        # Fayl Bulutda - holat darhol "done". Thumbnail/zip tahlili orqada ishlaydi:
+        # katta videoda ffmpeg sekin bo'lsa ham yuklash 100% da "qotib" turmaydi.
         _update(download_id, status="done", cloud_file_id=cloud_id, downloaded=r["size"] or _cloud_size(cloud_id))
+        _spawn_post_process(cloud_id, kind, dest_path)
+    except Exception as e:
+        # Kutilmagan xato qatorni abadiy "downloading" holatida qoldirmasin.
+        traceback.print_exc()
+        _update(download_id, status="error", error=f"{type(e).__name__}: {e}"[:500])
     finally:
         _cancel.discard(download_id)
         if own_client:
@@ -590,8 +603,12 @@ async def _fetch_to_part(client: httpx.AsyncClient, r: dict, part: Path):
             async for chunk in resp.aiter_bytes(COPY_CHUNK):
                 if r["id"] in _cancel:
                     raise _Cancelled()
+                if size and have + len(chunk) > size:
+                    chunk = chunk[:size - have]
                 out.write(chunk)
                 have += len(chunk)
+                if size and have >= size:
+                    break  # hammasi keldi - server ulanishni yopishini kutmaymiz
                 if have - last_saved >= 8 * COPY_CHUNK:
                     last_saved = have
                     _update(r["id"], downloaded=have)
@@ -600,8 +617,8 @@ async def _fetch_to_part(client: httpx.AsyncClient, r: dict, part: Path):
         raise httpx.ReadError(f"Fayl to'liq kelmadi ({have} / {size} bayt)")
 
 
-def _finish(r: dict, part: Path) -> str:
-    import app  # aylana importdan qochish uchun (thumbnail yordamchisi app.py'da)
+def _finish(r: dict, part: Path):
+    """.part faylni Bulutga ko'chiradi va cloud_files'ga yozadi (tez qism)."""
     name = cloud_zip.bulut_name(r["path"]) if r["path"] else safe_name(r["name"])
     kind = "zip" if name.lower().endswith(".zip") else cloud_zip.entry_kind(name)
     cloud_id = db.new_id()
@@ -613,8 +630,32 @@ def _finish(r: dict, part: Path) -> str:
                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                (cloud_id, kind, name, dest_path.name, str(dest_path), dest_path.stat().st_size, db.now(),
                 r["owner_id"]))
-    if kind == "video":
-        app._generate_cloud_thumbnail(cloud_id, dest_dir, dest_path)
-    elif kind == "zip":
-        cloud_zip.on_zip_added(cloud_id, dest_path)
-    return cloud_id
+    return cloud_id, kind, dest_path
+
+
+_post_tasks: set = set()
+_post_lock = threading.Lock()  # ffmpeg/zip tahlili bittadan - CPU'ni bo'g'masin
+
+
+def _post_process(cloud_id: str, kind: str, dest_path: Path):
+    import app  # aylana importdan qochish uchun (thumbnail yordamchisi app.py'da)
+    with _post_lock:
+        if kind == "video":
+            app._generate_cloud_thumbnail(cloud_id, dest_path.parent, dest_path)
+        elif kind == "zip":
+            cloud_zip.on_zip_added(cloud_id, dest_path)
+
+
+async def _run_post_process(cloud_id: str, kind: str, dest_path: Path):
+    try:
+        await asyncio.to_thread(_post_process, cloud_id, kind, dest_path)
+    except Exception:
+        traceback.print_exc()
+
+
+def _spawn_post_process(cloud_id: str, kind: str, dest_path: Path):
+    if kind not in ("video", "zip"):
+        return
+    t = asyncio.create_task(_run_post_process(cloud_id, kind, dest_path))
+    _post_tasks.add(t)
+    t.add_done_callback(_post_tasks.discard)

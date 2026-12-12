@@ -181,6 +181,7 @@ def test_download_folder_into_cloud(client, monkeypatch):
     async def run_all():
         for x in rows:
             await yandex_disk.run_download(x["id"])
+        await asyncio.gather(*list(yandex_disk._post_tasks))  # thumbnail/zip tahlili
     asyncio.run(run_all())
 
     rows = {x["path"]: x for x in client.get("/api/yandex/downloads").json()}
@@ -202,6 +203,60 @@ def test_download_folder_into_cloud(client, monkeypatch):
     assert client.delete("/api/yandex/downloads").status_code == 200
     assert client.get("/api/yandex/downloads").json() == []
     assert video["id"] in {f["id"] for f in client.get("/api/cloud-files").json()}
+
+
+def _queued_row(path, size):
+    admin = db.fetchone("SELECT id FROM users WHERE role = 'superadmin'")
+    did = db.new_id()
+    db.execute("INSERT INTO yandex_downloads (id, owner_id, link_name, public_key, path, name, size, downloaded, "
+               "status, created_at, updated_at) VALUES (?, ?, 'x', ?, ?, ?, ?, 0, 'queued', ?, ?)",
+               (did, admin["id"], LINK, path, path.rsplit("/", 1)[-1], size, db.now(), db.now()))
+    return did
+
+
+def test_video_done_before_slow_thumbnail(client, monkeypatch):
+    """Video baytlari kelgach holat darhol 'done' - sekin ffmpeg (thumbnail) kutilmaydi."""
+    import threading
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_thumb(cloud_id, dest_dir, video_path):
+        started.set()
+        release.wait(5)
+    monkeypatch.setattr(app_module, "_generate_cloud_thumbnail", slow_thumb)
+    did = _queued_row("/1-modul/1-dars.mp4", len(FILES["/1-modul/1-dars.mp4"]))
+
+    async def go():
+        await yandex_disk.run_download(did)
+        row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+        assert row["status"] == "done" and row["cloud_file_id"]
+        assert row["downloaded"] == row["size"]
+        await asyncio.to_thread(started.wait, 5)
+        assert started.is_set()
+        release.set()
+        await asyncio.gather(*list(yandex_disk._post_tasks))
+    asyncio.run(go())
+
+
+def test_extra_bytes_are_cut_at_known_size(client, monkeypatch):
+    """Server e'lon qilingan hajmdan ortiq bayt yuborsa ham - fayl aynan size'da tugaydi."""
+    did = _queued_row("/1-modul/izoh.txt", 2)  # haqiqiy fayl 4 bayt
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "done"
+    f = db.fetchone("SELECT path, file_size FROM cloud_files WHERE id = ?", (row["cloud_file_id"],))
+    assert f["file_size"] == 2
+
+
+def test_finish_failure_marks_error(client, monkeypatch):
+    """Bulutga ko'chirishda xato bo'lsa qator 'downloading'da qotib qolmaydi."""
+    def boom(r, part):
+        raise OSError("disk to'la")
+    monkeypatch.setattr(yandex_disk, "_finish", boom)
+    did = _queued_row("/1-modul/izoh.txt", 4)
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "error" and "disk to'la" in row["error"]
 
 
 def test_missing_file_marks_error_and_retry(client, monkeypatch):
