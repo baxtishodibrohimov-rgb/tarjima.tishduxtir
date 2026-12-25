@@ -13,9 +13,15 @@ saqlanadi. So'rovda: "Authorization: Bearer dsa_..." yoki /mcp?token=dsa_...
 MCP: Streamable HTTP, JSON javoblar (SSE'siz): initialize, ping, tools/list, tools/call.
 """
 import asyncio
+import collections
 import hashlib
 import json
+import logging
+import re
 import secrets
+import threading
+import traceback
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -27,6 +33,57 @@ import database as db
 import keys_manager
 
 router = APIRouter()
+
+# --------------------------------------------------------------------------- server logi (xotirada)
+# Dastur loglari Docker'ning stdout'iga ketadi va konteyner ichidan o'qib bo'lmaydi. Shuning uchun
+# ogohlantirish va xatolarning (WARNING+, ASGI xatolari, fon oqimlaridagi istisnolar) oxirgi 500 tasi
+# xotirada ham saqlanadi: agent ularni 'server_loglari' bilan o'qiydi (maxfiy kalitlar yashiriladi).
+LOG_BUFFER: collections.deque = collections.deque(maxlen=500)
+_REDACT = (
+    re.compile(r"\b(?:sk|dsa)[-_][A-Za-z0-9_-]{6,}"),
+    re.compile(r"(?i)(bearer\s+)[^\s,;\"']+"),
+    re.compile(r"(?i)((?:api[-_ ]?key|authorization|token|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s,;\"'&]+"),
+)
+
+
+def redact(text: str) -> str:
+    text = str(text or "")
+    for pat in _REDACT:
+        text = pat.sub(lambda m: (m.group(1) if m.lastindex else "") + "[YASHIRILDI]", text)
+    return text
+
+
+class _BufferHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord):
+        try:
+            msg = record.getMessage()
+            if record.exc_info:
+                msg += "\n" + "".join(traceback.format_exception(*record.exc_info))[-4000:]
+            LOG_BUFFER.append({"vaqt": datetime.fromtimestamp(record.created, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                               "daraja": record.levelname, "manba": record.name, "xabar": redact(msg)[:5000]})
+        except Exception:  # noqa: BLE001 - log yozuvchi hech qachon dasturni yiqitmasin
+            pass
+
+
+def _install_log_buffer():
+    if getattr(logging, "_darslik_buffer_installed", False):
+        return
+    handler = _BufferHandler(level=logging.WARNING)
+    for name in ("", "uvicorn.error", "asyncio"):
+        logging.getLogger(name).addHandler(handler)
+    previous = threading.excepthook
+
+    def hook(args):
+        LOG_BUFFER.append({"vaqt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "daraja": "ERROR",
+                           "manba": f"thread:{getattr(args.thread, 'name', '?')}",
+                           "xabar": redact("".join(traceback.format_exception(args.exc_type, args.exc_value,
+                                                                              args.exc_traceback)))[-5000:]})
+        previous(args)
+    threading.excepthook = hook
+    logging._darslik_buffer_installed = True
+
+
+_install_log_buffer()
 
 SERVER_NAME = "darslik-studiyasi"
 SERVER_VERSION = "1.0.0"
@@ -232,6 +289,10 @@ def brief(v: dict, full: bool = False) -> dict:
                                                    "final_video_status", "intro_status", "export_status",
                                                    "subtitled_video_status", "error", "intro_error")}
                            if lt else None)
+        errs = error_report(v["id"], samples=3)
+        if errs["jami_xato_segmentlar"] or errs["ish_xatolari"]:
+            out["xatolar_qisqa"] = errs
+            out["xatolar_eslatma"] = "To'liq tafsilot: xatolar(video_id)."
         chunks = v.get("chunks") or []
         if chunks:
             by = {}
@@ -471,12 +532,19 @@ def _provider(ctx: Ctx, a: dict) -> str:
     return a.get("provayder") or ("aisha" if _aisha_key_for(ctx.user["id"]) else "openai")
 
 
+def _voice(ctx: Ctx, provider: str, a: dict) -> tuple:
+    """Ovoz berilmasa - Sozlamalardagi standart (bo'sh ovoz OpenAI'da har gapni yiqitadi)."""
+    import tts
+    return tts.default_voice(provider, a.get("ovoz") or "", a.get("kayfiyat") or "", ctx.user["id"])
+
+
 @tool("audio_narxi", "Audio yaratishdan oldin: nechta gap keshdan bepul, nechtasi yangi va taxminiy narx.", {**VID, **VOICE}, ["video_id"])
 async def t_audio_narx(ctx: Ctx, a: dict):
     p = _provider(ctx, a)
+    voice, mood = _voice(ctx, p, a)
     est = await ctx.call("GET", f"/api/videos/{_req(a, 'video_id')}/tts-estimate",
-                         params={"provider": p, "voice": a.get("ovoz") or "", "mood": a.get("kayfiyat") or ""})
-    return {"provayder": p, **est}
+                         params={"provider": p, "voice": voice, "mood": mood})
+    return {"provayder": p, "ovoz": voice, "kayfiyat": mood if p == "aisha" else None, **est}
 
 
 async def _start_audio(ctx: Ctx, a: dict, path: str, extra: dict = None):
@@ -484,9 +552,10 @@ async def _start_audio(ctx: Ctx, a: dict, path: str, extra: dict = None):
     key = _aisha_key_for(ctx.user["id"]) if p == "aisha" else ""
     if p == "aisha" and not key:
         raise ToolError("Aisha kaliti saqlanmagan: Sozlamalar -> Agent (Claude) bo'limida saqlang yoki provayder='openai' bering.")
-    data = {"provider": p, "voice": a.get("ovoz") or "", "mood": a.get("kayfiyat") or "",
+    voice, mood = _voice(ctx, p, a)
+    data = {"provider": p, "voice": voice, "mood": mood,
             "instructions": a.get("korsatma") or "", "aisha_key": key, **(extra or {})}
-    return {"provayder": p, **(await ctx.call("POST", path, data=data))}
+    return {"provayder": p, "ovoz": voice, **(await ctx.call("POST", path, data=data))}
 
 
 @tool("audio_yaratish", "PULLIK. O'zbekcha ovoz yaratadi (avval audio_narxi va foydalanuvchiga narx). Keyin kutish(), so'ng video_yigish().", {
@@ -549,9 +618,10 @@ async def t_learning_srt(ctx: Ctx, a: dict):
 @tool("learning_audio_narxi", "Learning audio narxi (keshdan bepul gaplar bilan).", {**VID, **VOICE}, ["video_id"])
 async def t_learning_narx(ctx: Ctx, a: dict):
     p = a.get("provayder") or "openai"
+    voice, mood = _voice(ctx, p, a)
     est = await ctx.call("GET", f"/api/videos/{_req(a, 'video_id')}/learning/tts-estimate",
-                         params={"provider": p, "voice": a.get("ovoz") or "", "mood": a.get("kayfiyat") or ""})
-    return {"provayder": p, **est}
+                         params={"provider": p, "voice": voice, "mood": mood})
+    return {"provayder": p, "ovoz": voice, **est}
 
 
 @tool("learning_audio", "PULLIK. Learning audiosini yaratadi; tayyor bo'lgach Learning videosi o'zi yig'iladi (keyin intro ham). Standart provayder openai.",
@@ -579,6 +649,94 @@ async def t_bot(ctx: Ctx, a: dict):
     if a.get("trek"):
         params["provider"] = a["trek"]
     return await ctx.call("POST", f"/api/videos/{_req(a, 'video_id')}/send-to-bot", params=params)
+
+
+_SEG_PREFIX = re.compile(r"^Segment \d+ \(indeks \d+\), [\d:.]+–[\d:.]+; ")
+
+
+def _job_ids(video_id: str) -> list:
+    """Shu videoga tegishli barcha TTS ishlari: asosiy audio, Learning, qo'shimcha treklar."""
+    out = []
+    v = db.fetchone("SELECT tts_job_id FROM videos WHERE id = ?", (video_id,))
+    if v and v["tts_job_id"]:
+        out.append(("asosiy audio", v["tts_job_id"]))
+    lt = db.fetchone("SELECT tts_job_id FROM learning_tracks WHERE video_id = ?", (video_id,))
+    if lt and lt["tts_job_id"]:
+        out.append(("learning audio", lt["tts_job_id"]))
+    for t in db.fetchall("SELECT provider, tts_job_id FROM audio_tracks WHERE video_id = ?", (video_id,)):
+        if t["tts_job_id"]:
+            out.append((f"qo'shimcha trek ({t['provider']})", t["tts_job_id"]))
+    return out
+
+
+def error_report(video_id: str, samples: int = 5) -> dict:
+    """Xatolarni sababi bo'yicha guruhlaydi: har guruhda soni, toifasi va namunaviy segmentlar."""
+    jobs, total = [], 0
+    for label, jid in _job_ids(video_id):
+        job = db.fetchone("SELECT provider, voice, mood, status, error, total_segments, completed_segments, "
+                          "created_at, started_at, finished_at FROM tts_jobs WHERE id = ?", (jid,))
+        if not job:
+            continue
+        segs = db.fetchall("SELECT seg_index, start_sec, end_sec, error, error_stage, error_type, error_category, "
+                           "attempts, last_api_attempts FROM tts_segments WHERE job_id = ? AND status = 'error' "
+                           "ORDER BY seg_index", (jid,))
+        groups: dict = {}
+        for sg in segs:
+            reason = _SEG_PREFIX.sub("", redact(sg["error"] or "sabab yozilmagan"))
+            g = groups.setdefault(reason, {"sabab": reason, "toifa": sg["error_category"], "bosqich": sg["error_stage"],
+                                           "tur": sg["error_type"], "soni": 0, "namunaviy_segmentlar": []})
+            g["soni"] += 1
+            if len(g["namunaviy_segmentlar"]) < samples:
+                g["namunaviy_segmentlar"].append({"index": sg["seg_index"], "boshlanish": sg["start_sec"],
+                                                  "urinishlar": sg["attempts"], "api_urinishlar": sg["last_api_attempts"]})
+        total += len(segs)
+        if segs or job["error"]:
+            jobs.append({"ish": label, "provayder": job["provider"], "ovoz": job["voice"], "holat": job["status"],
+                         "ish_xatosi": redact(job["error"]) if job["error"] else None,
+                         "segmentlar": f"{job['completed_segments']}/{job['total_segments']}", "xato_segmentlar": len(segs),
+                         "boshlangan": job["started_at"], "tugagan": job["finished_at"],
+                         "sabablar": sorted(groups.values(), key=lambda g: -g["soni"])})
+    return {"jami_xato_segmentlar": total, "ish_xatolari": jobs}
+
+
+@tool("xatolar", "Videodagi barcha xatolarning TO'LIQ tafsiloti: video xatosi, TTS ishlari (asosiy, Learning, treklar) "
+      "bo'yicha xato segmentlar sababi (OpenAI/Aisha javobi, HTTP kodi) bilan guruhlangan, va videoning xato loglari.",
+      {**VID, "namuna": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Har sababga nechta namunaviy segment (standart 5)."}},
+      ["video_id"])
+async def t_xatolar(ctx: Ctx, a: dict):
+    vid = _req(a, "video_id")
+    v = await _video(ctx, vid)  # egalikni tekshiradi
+    rep = error_report(vid, samples=int(a.get("namuna") or 5))
+    logs = db.fetchall("SELECT ts, message FROM job_logs WHERE video_id = ? ORDER BY id DESC LIMIT 400", (vid,))
+    err_logs = [f"{l['ts']} {redact(l['message'])}" for l in logs
+                if re.search(r"(?i)xato|error|fail|exception|rad |http [45]\d\d|toxtadi|to'xtadi", l["message"] or "")][:60]
+    lt = v.get("learning_track") or {}
+    return {"video": {"holat": v["status"], "xato": v.get("error"), "toxtash_sababi": v.get("blocked_reason"),
+                      "tarjima_ogohlantirishlari": (v.get("translation_warnings") or [])[:20],
+                      "learning_xatosi": lt.get("error"), "intro_xatosi": lt.get("intro_error"),
+                      "subtitr_xatosi": v.get("subtitled_video_error"), "telegram_xatosi": v.get("telegram_send_error")},
+            **rep, "xato_loglari": err_logs[::-1]}
+
+
+@tool("server_loglari", "Serverning oxirgi ogohlantirish/xato loglari (faqat super-admin, faqat o'qish, maxfiy kalitlar yashirilgan) "
+      "va barcha videolar bo'yicha oxirgi xato yozuvlari.", {
+          "soni": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Nechta yozuv (standart 80)."},
+          "qidiruv": {"type": "string", "description": "Faqat shu so'z bor yozuvlar."}})
+async def t_server_loglari(ctx: Ctx, a: dict):
+    if ctx.user["role"] != "superadmin":
+        raise ToolError("Server loglari faqat super-admin uchun.")
+    n = int(a.get("soni") or 80)
+    q = str(a.get("qidiruv") or "").lower()
+    buf = [r for r in list(LOG_BUFFER) if not q or q in r["xabar"].lower() or q in r["manba"].lower()][-n:]
+    rows = db.fetchall("SELECT l.ts, l.message, v.original_name FROM job_logs l LEFT JOIN videos v ON v.id = l.video_id "
+                       "ORDER BY l.id DESC LIMIT 3000")
+    pat = re.compile(r"(?i)xato|error|fail|exception|http [45]\d\d")
+    job = [f"{r['ts']} [{(r['original_name'] or '?')[:40]}] {redact(r['message'])}" for r in rows
+           if pat.search(r["message"] or "") and (not q or q in (r["message"] or "").lower())][:n]
+    import updater
+    return {"versiya": updater.APP_VERSION or None,
+            "server_xatolari": buf, "server_xatolari_eslatma": "Dastur qayta ishga tushgandan beri (xotirada, oxirgi 500 ta).",
+            "video_xato_yozuvlari": job[::-1]}
 
 
 TOOL_BY_NAME = {t["name"]: t for t in TOOLS}

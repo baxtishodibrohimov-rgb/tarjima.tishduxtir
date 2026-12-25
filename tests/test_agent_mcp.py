@@ -231,3 +231,69 @@ def test_agent_token_of_regular_user_cannot_update():
     c = TestClient(app_module.app)
     c.headers["Authorization"] = "Bearer dsa_begona"
     assert c.post("/api/admin/update").status_code == 403
+
+
+# ------------------------------------------------------------------ xatolar va loglar
+
+def test_empty_voice_falls_back_to_default():
+    import tts
+    me = db.fetchone("SELECT id FROM users WHERE username = 'admin'")["id"]
+    assert tts.default_voice("openai", "", "", me) == ("alloy", "")
+    assert tts.default_voice("openai", "nova", "", me) == ("nova", "")
+    assert tts.default_voice("aisha", "", "", me) == ("Gulnoza", "Neutral")
+    db.set_user_setting(me, "openai_default_voice", "coral")
+    try:
+        assert tts.default_voice("openai", " ", "", me)[0] == "coral"
+    finally:
+        db.set_user_setting(me, "openai_default_voice", "alloy")
+
+
+def _failed_learning_job(vid, n=3):
+    jid = db.new_id()
+    db.execute("INSERT INTO tts_jobs (id, title, provider, voice, status, total_segments, completed_segments, error, "
+               "created_at) VALUES (?, 't', 'openai', '', 'error', ?, 0, ?, ?)", (jid, n, f"{n} ta segmentda xato.", db.now()))
+    for i in range(n):
+        reason = ("OpenAI xatosi: Invalid value for 'voice'. api_key=sk-abcdefghijkl" if i < n - 1
+                  else "OpenAI xatosi: HTTP 429 Too Many Requests")
+        db.execute("INSERT INTO tts_segments (id, job_id, seg_index, start_sec, end_sec, status, error, error_stage, "
+                   "error_type, error_category, attempts) VALUES (?, ?, ?, ?, ?, 'error', ?, 'api', 'RuntimeError', ?, 3)",
+                   (db.new_id(), jid, i, i * 2.0, i * 2.0 + 1.5,
+                    f"Segment {i + 1} (indeks {i}), 00:00:0{i}.000–00:00:0{i}.500; bosqich=api; sabab={reason}",
+                    "rate_limit" if i == n - 1 else "provider_or_processing"))
+    db.execute("INSERT INTO learning_tracks (video_id, tts_job_id, audio_status, error) VALUES (?, ?, 'error', ?)",
+               (vid, jid, f"{n} ta segmentda xato."))
+    return jid
+
+
+def test_xatolar_groups_segment_errors_with_full_reason(agent):
+    vid = _video(status="completed")
+    _failed_learning_job(vid, n=3)
+    err, text = call(agent, "xatolar", video_id=vid)
+    assert not err, text
+    d = json.loads(text)
+    assert d["jami_xato_segmentlar"] == 3
+    job = d["ish_xatolari"][0]
+    assert job["ish"] == "learning audio" and job["xato_segmentlar"] == 3
+    top = job["sabablar"][0]
+    assert top["soni"] == 2 and "Invalid value for 'voice'" in top["sabab"]
+    assert "sk-abcdefghijkl" not in text and "[YASHIRILDI]" in text
+    assert any("429" in g["sabab"] and g["toifa"] == "rate_limit" for g in job["sabablar"])
+    # video() ham qisqa xulosani ko'rsatadi
+    err, text = call(agent, "video", video_id=vid)
+    assert json.loads(text)["xatolar_qisqa"]["jami_xato_segmentlar"] == 3
+
+
+def test_server_logs_capture_warnings_and_redact(agent):
+    import logging
+    logging.getLogger("darslik.test").error("OpenAI rad etdi: Authorization: Bearer sk-secretsecret123")
+    err, text = call(agent, "server_loglari", qidiruv="rad etdi")
+    assert not err, text
+    d = json.loads(text)
+    assert d["server_xatolari"] and "sk-secretsecret123" not in text
+
+
+def test_server_logs_superadmin_only():
+    c = TestClient(app_module.app)
+    c.headers["Authorization"] = "Bearer dsa_begona"
+    err, text = call(c, "server_loglari")
+    assert err and "super-admin" in text

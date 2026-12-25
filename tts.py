@@ -193,6 +193,22 @@ async def openai_tts_generate_one(client: httpx.AsyncClient, text: str, voice: s
 #                          JOB YARATISH
 # ---------------------------------------------------------------------------
 
+DEFAULT_VOICES = {"openai": ("openai_default_voice", "alloy"), "aisha": ("aisha_default_voice", "Gulnoza")}
+
+
+def default_voice(provider: str, voice: str, mood: str, owner_id: str = None) -> tuple:
+    """Ovoz bo'sh kelsa (masalan agent yoki eski forma ovoz tanlamasa) - foydalanuvchining Sozlamalardagi
+    standart ovozi, u ham bo'lmasa provayder standarti. Aks holda OpenAI har bir gapni
+    "Invalid value for voice" bilan rad etadi."""
+    voice, mood = (voice or "").strip(), (mood or "").strip()
+    if provider in DEFAULT_VOICES and not voice:
+        key, fallback = DEFAULT_VOICES[provider]
+        voice = (db.get_user_setting(owner_id, key) if owner_id else None) or fallback
+    if provider == "aisha" and not mood:
+        mood = (db.get_user_setting(owner_id, "aisha_default_mood") if owner_id else None) or "Neutral"
+    return voice, mood
+
+
 def create_job(title: str, provider: str, segments: list, voice: str = "", mood: str = "",
                speed: float = 1.0, instructions: str = "", aisha_key: str = "",
                stretch_to_fit: bool = True, video_id: str = None, for_track: bool = False,
@@ -205,6 +221,7 @@ def create_job(title: str, provider: str, segments: list, voice: str = "", mood:
         video = db.fetchone("SELECT owner_id FROM videos WHERE id = ?", (video_id,))
         owner_id = video["owner_id"] if video else None
     aisha_enc = keys_manager.encrypt_raw(aisha_key) if aisha_key else None
+    voice, mood = default_voice(provider, voice, mood, owner_id)
     units = tts_plan.build_units(segments, provider)
     db.execute(
         """INSERT INTO tts_jobs (id, title, provider, voice, mood, speed, instructions,
