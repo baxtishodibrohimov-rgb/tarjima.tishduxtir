@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse
@@ -137,6 +138,122 @@ async def list_dir(client: httpx.AsyncClient, public_key: str, path: str = "") -
     return {**info, "items": items}
 
 
+SIZE_MAX_FOLDERS = 5000
+_size_sem = asyncio.Semaphore(6)
+_inflight: dict = {}
+_precompute_tasks: dict = {}
+
+
+def cached_size(public_key: str, path: str):
+    r = db.fetchone("SELECT size, files, folders, computed_at FROM yandex_sizes WHERE public_key = ? AND path = ?",
+                    (public_key, path or ""))
+    if not r:
+        return None
+    return {"size": r["size"], "files": r["files"], "folders": r["folders"], "partial": False,
+            "computed_at": r["computed_at"]}
+
+
+def cached_sizes_for(public_key: str, paths: list) -> dict:
+    if not paths:
+        return {}
+    out = {}
+    for i in range(0, len(paths), 500):
+        part = paths[i:i + 500]
+        rows = db.fetchall(f"SELECT path, size, files, folders, computed_at FROM yandex_sizes WHERE public_key = ? "
+                           f"AND path IN ({','.join('?' * len(part))})", [public_key] + part)
+        for r in rows:
+            out[r["path"]] = {"size": r["size"], "files": r["files"], "folders": r["folders"], "partial": False,
+                              "computed_at": r["computed_at"]}
+    return out
+
+
+def _store_size(public_key: str, path: str, result: dict):
+    db.execute("INSERT INTO yandex_sizes (public_key, path, size, files, folders, computed_at) VALUES (?, ?, ?, ?, ?, ?) "
+               "ON CONFLICT(public_key, path) DO UPDATE SET size = excluded.size, files = excluded.files, "
+               "folders = excluded.folders, computed_at = excluded.computed_at",
+               (public_key, path or "", result["size"], result["files"], result["folders"], db.now()))
+
+
+def forget_sizes(public_key: str, path: str = ""):
+    """Shu papka, uning ichidagilari va ota-papkalarining saqlangan hajmini o'chiradi."""
+    path = path or ""
+    if not path:
+        db.execute("DELETE FROM yandex_sizes WHERE public_key = ?", (public_key,))
+        return
+    db.execute("DELETE FROM yandex_sizes WHERE public_key = ? AND (path = ? OR path LIKE ?)",
+               (public_key, path, path.rstrip("/") + "/%"))
+    parent = path.rstrip("/")
+    while parent:
+        parent = parent.rsplit("/", 1)[0]
+        db.execute("DELETE FROM yandex_sizes WHERE public_key = ? AND path = ?", (public_key, parent))
+
+
+async def dir_size(client: httpx.AsyncClient, public_key: str, path: str = "", _budget: dict = None) -> dict:
+    """{"size", "files", "folders", "partial"} - papka ichidagi hamma narsa bilan.
+    Yandex API papka hajmini bermaydi - ichidagilar yig'ib hisoblanadi. Natija (har bir
+    ichki papkaniki ham) bazaga yoziladi va qayta so'ralmaydi: faqat foydalanuvchi
+    "Qayta hisoblash"ni bossa (forget_sizes) yangidan hisoblanadi."""
+    path = path or ""
+    cached = cached_size(public_key, path)
+    if cached:
+        return cached
+    key = (public_key, path)
+    if key in _inflight:
+        return await asyncio.shield(_inflight[key])
+    task = asyncio.ensure_future(_compute_dir_size(client, public_key, path, _budget))
+    _inflight[key] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if task.done():
+            _inflight.pop(key, None)
+        else:
+            task.add_done_callback(lambda _t: _inflight.pop(key, None))
+
+
+async def _compute_dir_size(client, public_key: str, path: str, _budget: dict = None) -> dict:
+    budget = _budget if _budget is not None else {"folders": SIZE_MAX_FOLDERS}
+    budget["folders"] -= 1
+    async with _size_sem:
+        listing = await list_dir(client, public_key, path)
+    result = {"size": 0, "files": 0, "folders": 0, "partial": False}
+    subdirs = []
+    for it in listing["items"]:
+        if it["type"] == "dir":
+            result["folders"] += 1
+            subdirs.append(it["path"])
+        else:
+            result["size"] += it["size"]
+            result["files"] += 1
+    if subdirs and budget["folders"] <= 0:
+        result["partial"] = True
+    elif subdirs:
+        for sub in await asyncio.gather(*(dir_size(client, public_key, p, budget) for p in subdirs)):
+            for k in ("size", "files", "folders"):
+                result[k] += sub[k]
+            result["partial"] = result["partial"] or sub["partial"]
+    if not result["partial"]:
+        _store_size(public_key, path, result)
+        result["computed_at"] = db.now()
+    return result
+
+
+def start_precompute(public_key: str):
+    """Havola qo'shilganda butun diskning hajmini fonda bir marta hisoblab qo'yadi."""
+    old = _precompute_tasks.get(public_key)
+    if old and not old.done():
+        return
+
+    async def run():
+        try:
+            async with _client() as client:
+                await dir_size(client, public_key, "")
+        except Exception:
+            traceback.print_exc()
+
+    _precompute_tasks[public_key] = asyncio.ensure_future(run())
+
+
 async def collect_files(client: httpx.AsyncClient, public_key: str, chosen: list) -> list:
     """Tanlangan fayl va papkalar -> fayllar ro'yxati (papkalar ichma-ich ochiladi)."""
     files, seen = [], set()
@@ -199,11 +316,14 @@ async def add_link_endpoint(url: str = Form(...), name: str = Form("")):
     for l in links:
         if l["url"] == url:
             return l
+    if links:
+        raise HTTPException(409, "Avval saqlangan havolani o'chiring, keyin yangisini qo'shing.")
     async with _client() as client:
         listing = await list_dir(client, url)
     link = {"id": db.new_id(), "url": url, "name": (name or "").strip()[:100] or listing["name"]}
     links.append(link)
     _save_links(owner_id, links)
+    start_precompute(url)
     return link
 
 
@@ -222,7 +342,14 @@ async def rename_link_endpoint(link_id: str, name: str = Form(...)):
 @router.delete("/links/{link_id}")
 async def delete_link_endpoint(link_id: str):
     owner_id = auth.current_user_id()
-    _save_links(owner_id, [l for l in get_links(owner_id) if l["id"] != link_id])
+    links = get_links(owner_id)
+    removed = [l for l in links if l["id"] == link_id]
+    _save_links(owner_id, [l for l in links if l["id"] != link_id])
+    for l in removed:
+        task = _precompute_tasks.pop(l["url"], None)
+        if task and not task.done():
+            task.cancel()
+        forget_sizes(l["url"])
     return {"ok": True}
 
 
@@ -231,7 +358,25 @@ async def list_endpoint(link_id: str, path: str = ""):
     link = _link(auth.current_user_id(), link_id)
     async with _client() as client:
         listing = await list_dir(client, link["url"], path)
+    # Saqlangan papka hajmlari ro'yxatning o'zida keladi - qayta so'rash shart emas.
+    sizes = cached_sizes_for(link["url"], [it["path"] for it in listing["items"] if it["type"] == "dir"])
+    for it in listing["items"]:
+        if it["type"] == "dir" and it["path"] in sizes:
+            it["dir_size"] = sizes[it["path"]]
+    if not cached_size(link["url"], ""):
+        start_precompute(link["url"])
     return {"link": link, "path": path, **listing}
+
+
+@router.get("/size")
+async def size_endpoint(link_id: str, path: str = "", refresh: bool = False):
+    """Papkaning to'liq hajmi (ichma-ich hamma fayllar). Bir marta hisoblanib bazada
+    saqlanadi; refresh=1 - shu papka (ichidagilari bilan) qaytadan hisoblanadi."""
+    link = _link(auth.current_user_id(), link_id)
+    if refresh:
+        forget_sizes(link["url"], path)
+    async with _client() as client:
+        return await dir_size(client, link["url"], path)
 
 
 @router.get("/direct")
@@ -413,8 +558,20 @@ async def run_download(download_id: str, client: httpx.AsyncClient = None):
         if last_error:
             _update(download_id, status="error", error=str(last_error)[:500])
             return
-        cloud_id = await asyncio.to_thread(_finish, r, part)
+        try:
+            cloud_id, kind, dest_path = await asyncio.to_thread(_finish, r, part)
+        except Exception as e:
+            traceback.print_exc()
+            _update(download_id, status="error", error=f"Bulutga saqlab bo'lmadi: {type(e).__name__}: {e}"[:500])
+            return
+        # Fayl Bulutda - holat darhol "done". Thumbnail/zip tahlili orqada ishlaydi:
+        # katta videoda ffmpeg sekin bo'lsa ham yuklash 100% da "qotib" turmaydi.
         _update(download_id, status="done", cloud_file_id=cloud_id, downloaded=r["size"] or _cloud_size(cloud_id))
+        _spawn_post_process(cloud_id, kind, dest_path)
+    except Exception as e:
+        # Kutilmagan xato qatorni abadiy "downloading" holatida qoldirmasin.
+        traceback.print_exc()
+        _update(download_id, status="error", error=f"{type(e).__name__}: {e}"[:500])
     finally:
         _cancel.discard(download_id)
         if own_client:
@@ -446,8 +603,12 @@ async def _fetch_to_part(client: httpx.AsyncClient, r: dict, part: Path):
             async for chunk in resp.aiter_bytes(COPY_CHUNK):
                 if r["id"] in _cancel:
                     raise _Cancelled()
+                if size and have + len(chunk) > size:
+                    chunk = chunk[:size - have]
                 out.write(chunk)
                 have += len(chunk)
+                if size and have >= size:
+                    break  # hammasi keldi - server ulanishni yopishini kutmaymiz
                 if have - last_saved >= 8 * COPY_CHUNK:
                     last_saved = have
                     _update(r["id"], downloaded=have)
@@ -456,8 +617,8 @@ async def _fetch_to_part(client: httpx.AsyncClient, r: dict, part: Path):
         raise httpx.ReadError(f"Fayl to'liq kelmadi ({have} / {size} bayt)")
 
 
-def _finish(r: dict, part: Path) -> str:
-    import app  # aylana importdan qochish uchun (thumbnail yordamchisi app.py'da)
+def _finish(r: dict, part: Path):
+    """.part faylni Bulutga ko'chiradi va cloud_files'ga yozadi (tez qism)."""
     name = cloud_zip.bulut_name(r["path"]) if r["path"] else safe_name(r["name"])
     kind = "zip" if name.lower().endswith(".zip") else cloud_zip.entry_kind(name)
     cloud_id = db.new_id()
@@ -469,8 +630,32 @@ def _finish(r: dict, part: Path) -> str:
                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                (cloud_id, kind, name, dest_path.name, str(dest_path), dest_path.stat().st_size, db.now(),
                 r["owner_id"]))
-    if kind == "video":
-        app._generate_cloud_thumbnail(cloud_id, dest_dir, dest_path)
-    elif kind == "zip":
-        cloud_zip.on_zip_added(cloud_id, dest_path)
-    return cloud_id
+    return cloud_id, kind, dest_path
+
+
+_post_tasks: set = set()
+_post_lock = threading.Lock()  # ffmpeg/zip tahlili bittadan - CPU'ni bo'g'masin
+
+
+def _post_process(cloud_id: str, kind: str, dest_path: Path):
+    import app  # aylana importdan qochish uchun (thumbnail yordamchisi app.py'da)
+    with _post_lock:
+        if kind == "video":
+            app._generate_cloud_thumbnail(cloud_id, dest_path.parent, dest_path)
+        elif kind == "zip":
+            cloud_zip.on_zip_added(cloud_id, dest_path)
+
+
+async def _run_post_process(cloud_id: str, kind: str, dest_path: Path):
+    try:
+        await asyncio.to_thread(_post_process, cloud_id, kind, dest_path)
+    except Exception:
+        traceback.print_exc()
+
+
+def _spawn_post_process(cloud_id: str, kind: str, dest_path: Path):
+    if kind not in ("video", "zip"):
+        return
+    t = asyncio.create_task(_run_post_process(cloud_id, kind, dest_path))
+    _post_tasks.add(t)
+    t.add_done_callback(_post_tasks.discard)

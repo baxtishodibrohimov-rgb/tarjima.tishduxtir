@@ -140,6 +140,9 @@ def test_links_and_browse_endpoints(client):
     # Ikkinchi marta qo'shilsa - takrorlanmaydi.
     assert client.post("/api/yandex/links", data={"url": LINK}).json()["id"] == link["id"]
     assert [l["id"] for l in client.get("/api/yandex/links").json()] == [link["id"]]
+    # Faqat bitta havola saqlanadi: boshqasini qo'shish uchun avval eskisini o'chirish kerak.
+    other = client.post("/api/yandex/links", data={"url": LINK + "/single"})
+    assert other.status_code == 409 and "o'chiring" in other.json()["detail"]
 
     root = client.get("/api/yandex/list", params={"link_id": link["id"]}).json()
     assert [i["name"] for i in root["items"]] == ["1-modul", "arxiv.zip"]
@@ -178,6 +181,7 @@ def test_download_folder_into_cloud(client, monkeypatch):
     async def run_all():
         for x in rows:
             await yandex_disk.run_download(x["id"])
+        await asyncio.gather(*list(yandex_disk._post_tasks))  # thumbnail/zip tahlili
     asyncio.run(run_all())
 
     rows = {x["path"]: x for x in client.get("/api/yandex/downloads").json()}
@@ -199,6 +203,60 @@ def test_download_folder_into_cloud(client, monkeypatch):
     assert client.delete("/api/yandex/downloads").status_code == 200
     assert client.get("/api/yandex/downloads").json() == []
     assert video["id"] in {f["id"] for f in client.get("/api/cloud-files").json()}
+
+
+def _queued_row(path, size):
+    admin = db.fetchone("SELECT id FROM users WHERE role = 'superadmin'")
+    did = db.new_id()
+    db.execute("INSERT INTO yandex_downloads (id, owner_id, link_name, public_key, path, name, size, downloaded, "
+               "status, created_at, updated_at) VALUES (?, ?, 'x', ?, ?, ?, ?, 0, 'queued', ?, ?)",
+               (did, admin["id"], LINK, path, path.rsplit("/", 1)[-1], size, db.now(), db.now()))
+    return did
+
+
+def test_video_done_before_slow_thumbnail(client, monkeypatch):
+    """Video baytlari kelgach holat darhol 'done' - sekin ffmpeg (thumbnail) kutilmaydi."""
+    import threading
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_thumb(cloud_id, dest_dir, video_path):
+        started.set()
+        release.wait(5)
+    monkeypatch.setattr(app_module, "_generate_cloud_thumbnail", slow_thumb)
+    did = _queued_row("/1-modul/1-dars.mp4", len(FILES["/1-modul/1-dars.mp4"]))
+
+    async def go():
+        await yandex_disk.run_download(did)
+        row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+        assert row["status"] == "done" and row["cloud_file_id"]
+        assert row["downloaded"] == row["size"]
+        await asyncio.to_thread(started.wait, 5)
+        assert started.is_set()
+        release.set()
+        await asyncio.gather(*list(yandex_disk._post_tasks))
+    asyncio.run(go())
+
+
+def test_extra_bytes_are_cut_at_known_size(client, monkeypatch):
+    """Server e'lon qilingan hajmdan ortiq bayt yuborsa ham - fayl aynan size'da tugaydi."""
+    did = _queued_row("/1-modul/izoh.txt", 2)  # haqiqiy fayl 4 bayt
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "done"
+    f = db.fetchone("SELECT path, file_size FROM cloud_files WHERE id = ?", (row["cloud_file_id"],))
+    assert f["file_size"] == 2
+
+
+def test_finish_failure_marks_error(client, monkeypatch):
+    """Bulutga ko'chirishda xato bo'lsa qator 'downloading'da qotib qolmaydi."""
+    def boom(r, part):
+        raise OSError("disk to'la")
+    monkeypatch.setattr(yandex_disk, "_finish", boom)
+    did = _queued_row("/1-modul/izoh.txt", 4)
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "error" and "disk to'la" in row["error"]
 
 
 def test_missing_file_marks_error_and_retry(client, monkeypatch):
@@ -227,3 +285,72 @@ def test_regular_user_cannot_use_yandex(client):
     with TestClient(app_module.app) as c:
         assert c.post("/api/auth/login", json={"username": "yandex_user", "password": "parol-12345"}).status_code == 200
         assert c.get("/api/yandex/links").status_code == 403
+
+
+def test_folder_size_counts_everything_inside(client):
+    link = client.get("/api/yandex/links").json()[0]
+    yandex_disk.forget_sizes(LINK)
+    r = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul"}).json()
+    sub = FILES["/1-modul/1-dars.mp4"], FILES["/1-modul/izoh.txt"], FILES["/1-modul/ichki/qoshimcha.srt"]
+    assert (r["size"], r["files"], r["folders"], r["partial"]) == (sum(len(x) for x in sub), 3, 1, False)
+    root = client.get("/api/yandex/size", params={"link_id": link["id"]}).json()
+    assert root["size"] == sum(len(v) for v in FILES.values()) and root["files"] == 4
+
+
+def test_sizes_are_saved_and_not_recounted(client):
+    link = client.get("/api/yandex/links").json()[0]
+    client.get("/api/yandex/size", params={"link_id": link["id"]})
+    # Bazada saqlangan: qayta so'ralsa ham, ro'yxat ochilsa ham Yandex'dagi papkalar qayta sanalmaydi.
+    used = STATE["page_requests"]
+    client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul/ichki"})
+    assert STATE["page_requests"] == used
+    root = client.get("/api/yandex/list", params={"link_id": link["id"]}).json()
+    assert STATE["page_requests"] == used + 1  # faqat ro'yxatning o'zi
+    modul = next(i for i in root["items"] if i["name"] == "1-modul")
+    assert modul["dir_size"]["files"] == 3 and modul["dir_size"]["computed_at"]
+    assert db.fetchone("SELECT COUNT(*) n FROM yandex_sizes WHERE public_key = ?", (LINK,))["n"] == 3
+
+    # "Qayta hisoblash": diskka yangi fayl qo'shildi - refresh bilan yangi hajm.
+    FILES["/1-modul/ichki/yangi.mp4"] = b"N" * 500
+    DIRS["/1-modul/ichki"].append("/1-modul/ichki/yangi.mp4")
+    try:
+        stale = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul"}).json()
+        assert stale["files"] == 3
+        fresh = client.get("/api/yandex/size", params={"link_id": link["id"], "path": "/1-modul",
+                                                       "refresh": 1}).json()
+        assert fresh["files"] == 4
+        # Ota-papka (ildiz) ham eskirgan deb o'chirildi va yangidan hisoblanadi.
+        root = client.get("/api/yandex/size", params={"link_id": link["id"]}).json()
+        assert root["files"] == 5
+    finally:
+        del FILES["/1-modul/ichki/yangi.mp4"]
+        DIRS["/1-modul/ichki"].remove("/1-modul/ichki/yangi.mp4")
+        yandex_disk.forget_sizes(LINK)
+
+
+def test_delete_then_add_new_link(client):
+    link = client.get("/api/yandex/links").json()[0]
+    client.get("/api/yandex/size", params={"link_id": link["id"]})
+    assert client.delete(f"/api/yandex/links/{link['id']}").status_code == 200
+    assert client.get("/api/yandex/links").json() == []
+    # Havola o'chirilganda uning saqlangan hajmlari ham o'chadi.
+    assert db.fetchone("SELECT COUNT(*) n FROM yandex_sizes WHERE public_key = ?", (LINK,))["n"] == 0
+    new = client.post("/api/yandex/links", data={"url": LINK + "/single"})
+    assert new.status_code == 200
+    assert [l["url"] for l in client.get("/api/yandex/links").json()] == [LINK + "/single"]
+
+
+def test_long_cyrillic_name_fits_on_disk(client, monkeypatch):
+    """Papka va fayl nomi uzun (kirillcha) bo'lsa ham - "File name too long" bo'lmaydi."""
+    folder = "Модуль 2. Методы рентгенологической оценки. Анализ зоны имплантации"
+    path = f"/{folder}/{folder} часть 3 " + "очень длинное название " * 6 + ".mp4"
+    monkeypatch.setitem(FILES, path, b"v" * 50)
+    did = _queued_row(path, 50)
+    monkeypatch.setattr(app_module, "_generate_cloud_thumbnail", lambda *a: None)
+    asyncio.run(yandex_disk.run_download(did))
+    row = db.fetchone("SELECT * FROM yandex_downloads WHERE id = ?", (did,))
+    assert row["status"] == "done", row["error"]
+    f = db.fetchone("SELECT * FROM cloud_files WHERE id = ?", (row["cloud_file_id"],))
+    assert len(f["filename"].encode("utf-8")) <= 200 and f["filename"].endswith(".mp4")
+    assert f["filename"].startswith(folder + " часть 3")  # papka nomi takrorlanmadi
+    assert open(f["path"], "rb").read() == b"v" * 50

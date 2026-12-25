@@ -313,3 +313,18 @@ bosqichida). Haqiqiy OpenAI/Aisha API kalitlari bilan to'liq sinov
 o'tkazilmadi - ishlatishdan oldin qisqa video bilan sinab ko'rishni
 tavsiya qilamiz.
 
+
+AGENT (CLAUDE) VA AVTOMATIK YANGILASH
+-------------------------------------
+- Sozlamalar -> "Agent (Claude)": agent kaliti (dsa_...) yaratiladi. Claude shu kalit bilan
+  https://<domen>/mcp manziliga ulanadi (agent_mcp.py) va quvurni asboblar orqali boshqaradi.
+  Plagin: claude-plugin/darslik-studiyasi.
+- Sozlamalar -> "Dasturni yangilash" (super-admin): serverdagi deploy/update.sh bilan ishlaydi.
+  Avtomatik yangilash standart O'CHIQ: server GitHub'ni har 5 daqiqada faqat tekshiradi va nima yangi
+  kelganini (commitlar, o'zgargan fayllar) saytda ko'rsatadi; yangilash faqat "Hozir yangilash" tugmasi bilan.
+  Serverga bir marta o'rnatish (root):
+    cd /opt/tarjima && git fetch -q origin fix/learning-studio-latency-errors
+    git show FETCH_HEAD:deploy/install-updater.sh | bash
+  Serverda qo'lda darhol yangilash: /opt/tarjima-deploy/update.sh now
+  Har yangilashda: baza zaxirasi (/opt/tarjima-backups/auto-*), /health tekshiruvi, ishlamasa eski
+  versiya (tarjima-app-prev) avtomatik qaytariladi.

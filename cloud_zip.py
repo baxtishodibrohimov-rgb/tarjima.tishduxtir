@@ -121,7 +121,13 @@ def bulut_name(path: str) -> str:
     """Bulutdagi nom: papka nomi + fayl nomi ("2-modul - 1-dars.mp4"), aks holda
     turli modullardagi "1-dars.mp4"lar bir-biridan farqlanmaydi."""
     parts = [p for p in path.split("/") if p not in ("", ".", "..")]
-    name = " - ".join(parts[-2:]) if len(parts) > 1 else (parts[0] if parts else "file")
+    if len(parts) > 1:
+        folder, file = parts[-2], parts[-1]
+        # Fayl nomida papka nomi allaqachon bo'lsa takrorlamaymiz:
+        # "Модуль 2. X/Модуль 2. X часть 3.mp4" -> "Модуль 2. X часть 3.mp4"
+        name = file if folder.strip().casefold() in file.casefold() else f"{folder} - {file}"
+    else:
+        name = parts[0] if parts else "file"
     return safe_name(name)
 
 
