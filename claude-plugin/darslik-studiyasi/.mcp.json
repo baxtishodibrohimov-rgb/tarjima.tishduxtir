@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "darslik": {
+      "type": "http",
+      "url": "https://tarjima.tishduxtir.com/mcp",
+      "headers": { "Authorization": "Bearer ${DARSLIK_TOKEN}" }
+    }
+  }
+}

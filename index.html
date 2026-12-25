@@ -1004,6 +1004,52 @@
     </div>
   </details>
 
+  <details class="card settings-collapsible" id="agentCard" ontoggle="if (this.open) loadAgentSettings()">
+    <summary>Agent (Claude)</summary>
+    <div class="settings-panel-body">
+    <p class="hint">Claude (Claude Code yoki Claude ilovasi) shu kalit bilan dasturga ulanadi va butun ishni siz bilan birga bajaradi: matn olish, tasdiqlash, tarjima, audio, yakuniy video. Agent siz bilan bir xil huquqda ishlaydi. Pullik qadamlardan oldin narxni aytadi, botga yuborishdan oldin ruxsat so‘raydi.</p>
+    <div class="row">
+      <input type="text" id="agentTokenLabel" placeholder="Kalit nomi (masalan: Telefon Claude)" style="flex:1; min-width:160px;">
+      <button class="action" onclick="createAgentToken()">Yangi kalit yaratish</button>
+    </div>
+    <div id="agentNewToken" style="display:none; margin:10px 0;">
+      <p class="hint"><b>Kalitni hozir nusxalab oling — u boshqa ko‘rsatilmaydi.</b></p>
+      <label class="field">Claude Code uchun (terminalda bir marta):</label>
+      <pre id="agentCmdCode" style="white-space:pre-wrap; word-break:break-all; user-select:all;"></pre>
+      <button class="tiny-btn" onclick="copyText(document.getElementById('agentCmdCode').textContent)">Nusxalash</button>
+      <label class="field">Claude ilovasi uchun (Sozlamalar → Connectors → Add custom connector → URL):</label>
+      <pre id="agentCmdUrl" style="white-space:pre-wrap; word-break:break-all; user-select:all;"></pre>
+      <button class="tiny-btn" onclick="copyText(document.getElementById('agentCmdUrl').textContent)">Nusxalash</button>
+    </div>
+    <div id="agentTokensList" class="status"></div>
+    <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;">
+    <label class="field">Aisha kaliti (agent o‘zbekcha ovoz yaratishi uchun, serverda shifrlangan holda saqlanadi)</label>
+    <div class="row">
+      <input type="password" id="agentAishaKey" placeholder="Aisha API kalit" style="flex:1; min-width:160px;" autocomplete="off">
+      <button class="tiny-btn" onclick="saveAgentAishaKey(false)">Saqlash</button>
+      <button class="tiny-btn" onclick="saveAgentAishaKey(true)">Brauzerdagini olish</button>
+      <button class="tiny-btn" onclick="clearAgentAishaKey()">O‘chirish</button>
+    </div>
+    <div class="status" id="agentAishaStatus"></div>
+    </div>
+  </details>
+
+  <details class="card settings-collapsible admin-only" id="updateCard" ontoggle="if (this.open) loadUpdateStatus()">
+    <summary>Dasturni yangilash</summary>
+    <div class="settings-panel-body">
+    <p class="hint">GitHub’ga yangi o‘zgarish push qilinsa, server uni 2 daqiqa ichida o‘zi o‘rnatadi: yangi versiya quriladi, baza zaxiralanadi, ishlamasa eski versiya avtomatik qaytariladi. Tugma bilan darhol ham yangilash mumkin.</p>
+    <div id="updateInfo" class="status"></div>
+    <div class="row">
+      <button class="action" id="updateNowBtn" onclick="requestAppUpdate()">Hozir yangilash</button>
+      <button class="tiny-btn" onclick="requestUpdateCheck()">Tekshirish</button>
+      <label><input type="checkbox" id="updateAutoToggle" onchange="setAutoUpdate(this.checked)"> GitHub’ga push bo‘lganda avtomatik yangilash</label>
+    </div>
+    <details style="margin-top:10px;"><summary class="hint">Log</summary>
+      <pre id="updateLog" style="max-height:260px; overflow:auto; white-space:pre-wrap; font-size:11px;"></pre>
+    </details>
+    </div>
+  </details>
+
   <details class="card settings-collapsible admin-only" id="usersAdminCard">
     <summary>Ulangan odamlar</summary>
     <div class="settings-panel-body">
@@ -6641,6 +6687,105 @@ window.addEventListener('DOMContentLoaded', async () => {
     else if (id === 'page-bot' && !document.querySelector('.modal.open')) loadBotTree();
   }, 4000);
 });
+
+/* ============ AGENT (CLAUDE) VA DASTURNI YANGILASH ============ */
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(() => alert('Nusxalandi'));
+  else { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+}
+async function loadAgentSettings() {
+  const box = document.getElementById('agentTokensList');
+  try {
+    const rows = await apiFetch('/api/agent/tokens');
+    box.innerHTML = rows.length ? rows.map(r =>
+      `<div class="row" style="justify-content:space-between;"><span><b>${escapeHtml(r.label)}</b> <code>${escapeHtml(r.masked)}</code>
+       <span class="hint">· ${r.last_used_at ? 'oxirgi ishlatilgan: ' + escapeHtml(r.last_used_at.slice(0, 16).replace('T', ' ')) : 'hali ishlatilmagan'}</span></span>
+       <button class="tiny-btn" onclick="deleteAgentToken('${r.id}')">O‘chirish</button></div>`).join('')
+      : '<span class="hint">Hali kalit yo‘q.</span>';
+    const a = await apiFetch('/api/agent/aisha-key');
+    setStatus('agentAishaStatus', a.saved ? 'Aisha kaliti saqlangan: ' + a.masked : 'Aisha kaliti saqlanmagan — agent OpenAI ovozidan foydalanadi.');
+  } catch (e) { box.textContent = e.message; }
+}
+async function createAgentToken() {
+  try {
+    const label = document.getElementById('agentTokenLabel').value.trim();
+    const r = await apiFetch('/api/agent/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label }) });
+    const base = location.origin;
+    document.getElementById('agentCmdCode').textContent =
+      `claude mcp add --transport http darslik ${base}/mcp --header "Authorization: Bearer ${r.token}"`;
+    document.getElementById('agentCmdUrl').textContent = `${base}/mcp?token=${r.token}`;
+    document.getElementById('agentNewToken').style.display = 'block';
+    document.getElementById('agentTokenLabel').value = '';
+    loadAgentSettings();
+  } catch (e) { alert(e.message); }
+}
+async function deleteAgentToken(id) {
+  if (!confirm('Bu kalit o‘chirilsinmi? Shu kalit bilan ulangan agent ishlamay qoladi.')) return;
+  try { await apiFetch('/api/agent/tokens/' + id, { method: 'DELETE' }); loadAgentSettings(); } catch (e) { alert(e.message); }
+}
+async function saveAgentAishaKey(fromBrowser) {
+  let key = document.getElementById('agentAishaKey').value.trim();
+  if (fromBrowser) key = (localStorage.getItem(aishaStorageKey()) || '').trim();
+  if (!key) { setStatus('agentAishaStatus', fromBrowser ? 'Brauzerda Aisha kaliti topilmadi.' : 'Kalitni kiriting.', 'err'); return; }
+  try {
+    await apiFetch('/api/agent/aisha-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+    document.getElementById('agentAishaKey').value = '';
+    loadAgentSettings();
+  } catch (e) { setStatus('agentAishaStatus', e.message, 'err'); }
+}
+async function clearAgentAishaKey() {
+  try {
+    await apiFetch('/api/agent/aisha-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: '' }) });
+    loadAgentSettings();
+  } catch (e) { setStatus('agentAishaStatus', e.message, 'err'); }
+}
+
+let updatePollTimer = null;
+const UPDATE_STATE_UZ = { up_to_date: '✅ Eng so‘nggi versiya', available: '🆕 Yangi versiya bor', updating: '⏳ Yangilanmoqda…',
+  updated: '✅ Yangilandi', rolled_back: '⚠️ Yangi versiya ishlamadi — eskisi qaytarildi', error: '❌ Xato' };
+function renderUpdateStatus(d) {
+  const s = d.status || {};
+  const lines = [];
+  lines.push(`Joriy versiya: <b>${escapeHtml(d.app_version || s.current || '—')}</b>${s.current_subject ? ' — ' + escapeHtml(s.current_subject) : ''}`);
+  if (!d.installed) {
+    lines.push('<span class="hint">Serverda avtomatik yangilash hali o‘rnatilmagan yoki ishlamayapti (o‘rnatish buyrug‘i README’da). Tugma bosilsa, so‘rov navbatda turadi.</span>');
+  } else {
+    lines.push(`${UPDATE_STATE_UZ[s.state] || escapeHtml(s.state || '')}${s.message ? ' — ' + escapeHtml(s.message) : ''}`);
+    if (s.remote && s.remote !== s.current) lines.push(`GitHub’da: <b>${escapeHtml(s.remote)}</b> — ${escapeHtml(s.remote_subject || '')}`);
+    lines.push(`<span class="hint">Branch: ${escapeHtml(s.branch || '')} · tekshirilgan: ${d.checked_ago_sec != null ? Math.round(d.checked_ago_sec / 60) + ' daqiqa oldin' : '—'}</span>`);
+  }
+  if (d.last_update) lines.push(`<span class="hint">Oxirgi yangilanish: ${escapeHtml(d.last_update.at.slice(0, 16).replace('T', ' '))} UTC — ${escapeHtml(d.last_update.version)} ${escapeHtml(d.last_update.subject || '')}</span>`);
+  if (d.pending_request) lines.push('<span class="hint">⏳ So‘rov yuborildi, server bajarishini kutyapmiz…</span>');
+  document.getElementById('updateInfo').innerHTML = lines.join('<br>');
+  document.getElementById('updateAutoToggle').checked = !!d.auto;
+  document.getElementById('updateLog').textContent = d.log || '';
+  const busy = !!d.pending_request || s.state === 'updating';
+  document.getElementById('updateNowBtn').disabled = busy;
+  clearTimeout(updatePollTimer);
+  if (busy && document.getElementById('updateCard').open) updatePollTimer = setTimeout(loadUpdateStatus, 3000);
+}
+async function loadUpdateStatus() {
+  try { renderUpdateStatus(await apiFetch('/api/admin/update')); }
+  catch (e) {
+    // Yangilanish paytida dastur bir necha soniya qayta ishga tushadi - shunda qayta urinamiz.
+    document.getElementById('updateInfo').textContent = 'Server qayta ishga tushmoqda… (' + e.message + ')';
+    clearTimeout(updatePollTimer);
+    updatePollTimer = setTimeout(loadUpdateStatus, 4000);
+  }
+}
+async function requestAppUpdate() {
+  if (!confirm('Dastur hozir yangilansinmi? Bir necha soniya ishlamay turadi; ketayotgan jarayonlar keyin davom etadi.')) return;
+  try { renderUpdateStatus(await apiFetch('/api/admin/update', { method: 'POST' })); } catch (e) { alert(e.message); }
+}
+async function requestUpdateCheck() {
+  try { renderUpdateStatus(await apiFetch('/api/admin/update/check', { method: 'POST' })); } catch (e) { alert(e.message); }
+}
+async function setAutoUpdate(enabled) {
+  try {
+    await apiFetch('/api/admin/update/auto', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
+    loadUpdateStatus();
+  } catch (e) { alert(e.message); }
+}
 
 /* ============ BIRLASHTIRISH: VIDEO + AUDIO + SUBTITR ============ */
 let mergeLastAudioBlob = null; // TTS bo'limida yaratilgan so'nggi audio (agar bor bo'lsa)

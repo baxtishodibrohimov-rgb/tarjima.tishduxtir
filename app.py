@@ -36,6 +36,8 @@ import ideaflow_bot
 import bot_section
 import cloud_zip
 import yandex_disk
+import agent_mcp
+import updater
 from storage import (VIDEOS_DIR, RESULTS_DIR, UPLOADS_DIR, CHUNKS_DIR, SPLIT_DIR, CLOUD_DIR, MAX_UPLOAD_SIZE, ADMIN_TOKEN,
                       UPLOAD_CHUNK_SIZE, CHUNK_SECONDS, MAX_WHISPER_CONCURRENCY, MAX_ACTIVE_VIDEO_JOBS,
                       MAX_ACTIVE_TTS_JOBS, REPETITION_THRESHOLD, DARSLIK_API_KEY,
@@ -110,6 +112,8 @@ app = FastAPI(title="Darslik Studiyasi - Cloud")
 app.include_router(bot_section.router)
 app.include_router(cloud_zip.router)
 app.include_router(yandex_disk.router)
+app.include_router(agent_mcp.router)
+app.include_router(updater.router)
 
 # Diqqat: production uchun bu yerga faqat o'zingizning sayt manzilingizni yozing
 app.add_middleware(
@@ -131,7 +135,7 @@ async def require_login(request: Request, call_next):
 
     user = auth.user_from_request(request)
     if not user:
-        if path.startswith("/api/"):
+        if path.startswith("/api/") or path.rstrip("/") == "/mcp":
             return JSONResponse({"detail": "Avval tizimga kiring."}, status_code=401)
         return Response(status_code=303, headers={"Location": "/login"})
 

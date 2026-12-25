@@ -93,10 +93,38 @@ def create_session(user_id: str) -> tuple[str, str]:
     return token, expires.isoformat()
 
 
+AGENT_TOKEN_PREFIX = "dsa_"
+
+
+def agent_token_from_request(request: Request) -> str:
+    """Agent (Claude) kaliti: "Authorization: Bearer dsa_..." yoki faqat /mcp uchun ?token=dsa_...
+    (Claude ilovasidagi ulagichlar sarlavha qo'sha olmaydi)."""
+    header = request.headers.get("authorization", "")
+    if header[:7].lower() == "bearer ":
+        token = header[7:].strip()
+    elif request.url.path.rstrip("/") == "/mcp":
+        token = request.query_params.get("token", "").strip()
+    else:
+        token = ""
+    return token if token.startswith(AGENT_TOKEN_PREFIX) else ""
+
+
+def user_from_agent_token(token: str):
+    if not token:
+        return None
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    user = db.fetchone(
+        "SELECT u.* FROM agent_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND u.active = 1",
+        (token_hash,))
+    if user:
+        db.execute("UPDATE agent_tokens SET last_used_at = ? WHERE token_hash = ?", (db.now(), token_hash))
+    return user
+
+
 def user_from_request(request: Request):
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
-        return None
+        return user_from_agent_token(agent_token_from_request(request))
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     return db.fetchone(
         "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "

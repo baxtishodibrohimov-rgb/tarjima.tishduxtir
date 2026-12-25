@@ -313,3 +313,15 @@ bosqichida). Haqiqiy OpenAI/Aisha API kalitlari bilan to'liq sinov
 o'tkazilmadi - ishlatishdan oldin qisqa video bilan sinab ko'rishni
 tavsiya qilamiz.
 
+
+AGENT (CLAUDE) VA AVTOMATIK YANGILASH
+-------------------------------------
+- Sozlamalar -> "Agent (Claude)": agent kaliti (dsa_...) yaratiladi. Claude shu kalit bilan
+  https://<domen>/mcp manziliga ulanadi (agent_mcp.py) va quvurni asboblar orqali boshqaradi.
+  Plagin: claude-plugin/darslik-studiyasi.
+- Sozlamalar -> "Dasturni yangilash" (super-admin): serverdagi deploy/update.sh bilan ishlaydi.
+  Serverga bir marta o'rnatish (root):
+    cd /opt/tarjima && git fetch -q origin fix/learning-studio-latency-errors
+    git show FETCH_HEAD:deploy/install-updater.sh | bash
+  Shundan keyin GitHub'ga push qilingan har yangi commit 2 daqiqa ichida o'rnatiladi
+  (baza zaxirasi, /health tekshiruvi, ishlamasa eski versiyaga qaytish).

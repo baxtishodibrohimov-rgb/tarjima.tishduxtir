@@ -486,6 +486,15 @@ def init_db():
                 PRIMARY KEY (public_key, path)
             );
             CREATE INDEX IF NOT EXISTS idx_yandex_downloads_owner ON yandex_downloads(owner_id, status);
+            CREATE TABLE IF NOT EXISTS agent_tokens (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                label TEXT,
+                created_at TEXT,
+                last_used_at TEXT,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS idea_bot_states (
                 user_id TEXT PRIMARY KEY,
                 state TEXT,

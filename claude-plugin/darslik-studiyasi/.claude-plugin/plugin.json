@@ -1,0 +1,6 @@
+{
+  "name": "darslik-studiyasi",
+  "version": "1.0.0",
+  "description": "Darslik Studiyasi (tarjima.tishduxtir.com) bilan duet: Kutubxonadagi dars videosini matnga olish, tasdiqlash, o'zbekchaga tarjima, ovoz va yakuniy videoni Claude bilan birga bajarish.",
+  "author": { "name": "Tish Duxtir" }
+}
