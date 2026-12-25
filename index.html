@@ -1007,7 +1007,7 @@
   <details class="card settings-collapsible" id="agentCard" ontoggle="if (this.open) loadAgentSettings()">
     <summary>Agent (Claude)</summary>
     <div class="settings-panel-body">
-    <p class="hint">Claude (Claude Code yoki Claude ilovasi) shu kalit bilan dasturga ulanadi va butun ishni siz bilan birga bajaradi: matn olish, tasdiqlash, tarjima, audio, yakuniy video. Agent siz bilan bir xil huquqda ishlaydi. Pullik qadamlardan oldin narxni aytadi, botga yuborishdan oldin ruxsat so‘raydi.</p>
+    <p class="hint">Claude (Claude Duet, Claude ilovasi yoki Claude Code) shu kalit bilan dasturga ulanadi va butun ishni siz bilan birga bajaradi: matn olish, tasdiqlash, tarjima, audio, yakuniy video. Agent siz bilan bir xil huquqda ishlaydi. Pullik qadamlardan oldin narxni aytadi, botga yuborishdan oldin ruxsat so‘raydi.</p>
     <div class="row">
       <input type="text" id="agentTokenLabel" placeholder="Kalit nomi (masalan: Telefon Claude)" style="flex:1; min-width:160px;">
       <button class="action" onclick="createAgentToken()">Yangi kalit yaratish</button>
@@ -1017,7 +1017,7 @@
       <label class="field">Claude Code uchun (terminalda bir marta):</label>
       <pre id="agentCmdCode" style="white-space:pre-wrap; word-break:break-all; user-select:all;"></pre>
       <button class="tiny-btn" onclick="copyText(document.getElementById('agentCmdCode').textContent)">Nusxalash</button>
-      <label class="field">Claude ilovasi uchun (Sozlamalar → Connectors → Add custom connector → URL):</label>
+      <label class="field">Claude Duet / Claude ilovasi uchun — custom connector manzili (Connectors → Add custom connector → URL):</label>
       <pre id="agentCmdUrl" style="white-space:pre-wrap; word-break:break-all; user-select:all;"></pre>
       <button class="tiny-btn" onclick="copyText(document.getElementById('agentCmdUrl').textContent)">Nusxalash</button>
     </div>
@@ -1037,12 +1037,19 @@
   <details class="card settings-collapsible admin-only" id="updateCard" ontoggle="if (this.open) loadUpdateStatus()">
     <summary>Dasturni yangilash</summary>
     <div class="settings-panel-body">
-    <p class="hint">GitHub’ga yangi o‘zgarish push qilinsa, server uni 2 daqiqa ichida o‘zi o‘rnatadi: yangi versiya quriladi, baza zaxiralanadi, ishlamasa eski versiya avtomatik qaytariladi. Tugma bilan darhol ham yangilash mumkin.</p>
+    <p class="hint">Dastur faqat siz «Hozir yangilash»ni bosganingizda yangilanadi. Server GitHub’ni har 5 daqiqada tekshirib, nima yangi kelganini shu yerda ko‘rsatadi. Yangilashda baza zaxiralanadi, yangi versiya ishlamasa eskisi avtomatik qaytariladi.</p>
     <div id="updateInfo" class="status"></div>
+    <div id="updateChanges" style="display:none; margin:8px 0;">
+      <label class="field" id="updateChangesTitle">GitHub’da yangi (hali o‘rnatilmagan):</label>
+      <ul id="updateChangesList" style="margin:4px 0 6px 18px; padding:0; font-size:13px;"></ul>
+      <details><summary class="hint">O‘zgargan fayllar</summary>
+        <pre id="updateChangedFiles" style="max-height:220px; overflow:auto; white-space:pre-wrap; font-size:11px;"></pre>
+      </details>
+    </div>
     <div class="row">
       <button class="action" id="updateNowBtn" onclick="requestAppUpdate()">Hozir yangilash</button>
       <button class="tiny-btn" onclick="requestUpdateCheck()">Tekshirish</button>
-      <label><input type="checkbox" id="updateAutoToggle" onchange="setAutoUpdate(this.checked)"> GitHub’ga push bo‘lganda avtomatik yangilash</label>
+      <label class="hint"><input type="checkbox" id="updateAutoToggle" onchange="setAutoUpdate(this.checked)"> Avtomatik yangilash (tavsiya etilmaydi — standart o‘chiq)</label>
     </div>
     <details style="margin-top:10px;"><summary class="hint">Log</summary>
       <pre id="updateLog" style="max-height:260px; overflow:auto; white-space:pre-wrap; font-size:11px;"></pre>
@@ -6757,6 +6764,16 @@ function renderUpdateStatus(d) {
   if (d.last_update) lines.push(`<span class="hint">Oxirgi yangilanish: ${escapeHtml(d.last_update.at.slice(0, 16).replace('T', ' '))} UTC — ${escapeHtml(d.last_update.version)} ${escapeHtml(d.last_update.subject || '')}</span>`);
   if (d.pending_request) lines.push('<span class="hint">⏳ So‘rov yuborildi, server bajarishini kutyapmiz…</span>');
   document.getElementById('updateInfo').innerHTML = lines.join('<br>');
+  const ch = d.changes || [];
+  const showLast = !ch.length && (d.last_changes || []).length;
+  const list = ch.length ? ch : (d.last_changes || []);
+  document.getElementById('updateChanges').style.display = list.length ? 'block' : 'none';
+  document.getElementById('updateChangesTitle').textContent = showLast
+    ? 'Oxirgi yangilanishda o‘rnatilganlar:' : `GitHub’da yangi (hali o‘rnatilmagan) — ${ch.length} ta o‘zgarish:`;
+  document.getElementById('updateChangesList').innerHTML = list.map(c =>
+    `<li><code>${escapeHtml(c.hash)}</code> <span class="hint">${escapeHtml(c.date)}</span> — ${escapeHtml(c.subject)}</li>`).join('');
+  document.getElementById('updateChangedFiles').textContent = showLast ? '' : (d.changed_files || '');
+  document.getElementById('updateChangedFiles').parentElement.style.display = (!showLast && d.changed_files) ? '' : 'none';
   document.getElementById('updateAutoToggle').checked = !!d.auto;
   document.getElementById('updateLog').textContent = d.log || '';
   const busy = !!d.pending_request || s.state === 'updating';
@@ -6774,13 +6791,17 @@ async function loadUpdateStatus() {
   }
 }
 async function requestAppUpdate() {
-  if (!confirm('Dastur hozir yangilansinmi? Bir necha soniya ishlamay turadi; ketayotgan jarayonlar keyin davom etadi.')) return;
+  const n = (document.getElementById('updateChangesList').children || []).length;
+  if (!confirm(`Dastur hozir yangilansinmi?${n && document.getElementById('updateChangesTitle').textContent.includes('hali') ? ' (' + n + ' ta o‘zgarish)' : ''}\nBir necha soniya ishlamay turadi; baza oldin zaxiralanadi.`)) return;
   try { renderUpdateStatus(await apiFetch('/api/admin/update', { method: 'POST' })); } catch (e) { alert(e.message); }
 }
 async function requestUpdateCheck() {
   try { renderUpdateStatus(await apiFetch('/api/admin/update/check', { method: 'POST' })); } catch (e) { alert(e.message); }
 }
 async function setAutoUpdate(enabled) {
+  if (enabled && !confirm('Avtomatik yangilash yoqilsinmi? Shunda GitHub’ga har push qilingan o‘zgarish so‘ramasdan o‘rnatiladi.')) {
+    document.getElementById('updateAutoToggle').checked = false; return;
+  }
   try {
     await apiFetch('/api/admin/update/auto', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
     loadUpdateStatus();

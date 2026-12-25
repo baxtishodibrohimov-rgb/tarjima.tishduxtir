@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Darslik Studiyasi: serverda (host) ishlaydigan yangilash skripti.
-#   update.sh auto     - taymer (har 2 daqiqa): GitHub'da yangi commit bo'lsa yangilaydi (auto.off bo'lmasa)
-#   update.sh request  - saytdagi "Yangilash"/"Tekshirish" tugmasi (request.json) bo'yicha
+#   update.sh auto     - taymer: GitHub'ni tekshiradi va o'zgarishlar ro'yxatini yozadi. O'zi YANGILAMAYDI -
+#                        faqat saytda "avtomatik yangilash" yoqilgan bo'lsa (auto.on fayli bor bo'lsa).
+#   update.sh request  - saytdagi "Hozir yangilash"/"Tekshirish" tugmasi (request.json) bo'yicha
+#   update.sh now      - serverda qo'lda: darhol yangilash
 # Har yangilashda: yangi image -> baza zaxirasi -> yangi konteyner -> /health tekshiruvi -> ishlamasa
 # eski konteyner avtomatik qaytariladi. Sozlamalar /etc/default/tarjima-update da.
 set -uo pipefail
@@ -25,7 +27,7 @@ TRIGGER="${1:-auto}"
 
 mkdir -p "$UPD"
 exec 9>/run/tarjima-update.lock
-if [ "$TRIGGER" = "request" ]; then flock 9; else flock -n 9 || exit 0; fi  # tugma so'rovi navbat kutadi
+if [ "$TRIGGER" != "auto" ]; then flock 9; else flock -n 9 || exit 0; fi  # tugma so'rovi navbat kutadi
 
 # Log juda o'sib ketmasin.
 if [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 3000 ]; then tail -n 1500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi
@@ -34,8 +36,8 @@ js() { printf '%s' "$1" | tr -d '\r\n\t' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; 
 
 CUR=""; CUR_SUBJ=""; REMOTE=""; REMOTE_SUBJ=""; BEHIND=0
 write_status() {  # holat xabar
-  local auto=true
-  [ -f "$UPD/auto.off" ] && auto=false
+  local auto=false
+  [ -f "$UPD/auto.on" ] && auto=true
   printf '{"state":"%s","message":"%s","branch":"%s","current":"%s","current_subject":"%s","remote":"%s","remote_subject":"%s","behind":%s,"auto":%s,"trigger":"%s","checked_at":"%s"}\n' \
     "$(js "$1")" "$(js "$2")" "$(js "$BRANCH")" "$(js "$CUR")" "$(js "$CUR_SUBJ")" "$(js "$REMOTE")" \
     "$(js "$REMOTE_SUBJ")" "${BEHIND:-0}" "$auto" "$(js "$TRIGGER")" "$(date -u +%FT%TZ)" > "$UPD/status.json.tmp"
@@ -48,7 +50,7 @@ if [ -f "$UPD/request.json" ]; then
   if grep -q '"mode": *"update"' "$UPD/request.json"; then MODE="update"; fi
   log "Saytdan so'rov: $(cat "$UPD/request.json")"
   rm -f "$UPD/request.json"
-elif [ "$TRIGGER" = "auto" ] && [ ! -f "$UPD/auto.off" ]; then
+elif [ "$TRIGGER" = "now" ] || { [ "$TRIGGER" = "auto" ] && [ -f "$UPD/auto.on" ]; }; then
   MODE="update"
 fi
 
@@ -64,9 +66,17 @@ fi
 REMOTE="$(git -C "$REPO" rev-parse --short=7 FETCH_HEAD)"
 REMOTE_SUBJ="$(git -C "$REPO" log -1 --format=%s FETCH_HEAD)"
 BEHIND="$(git -C "$REPO" rev-list --count "$CUR..FETCH_HEAD" 2>/dev/null || echo 1)"
+# Nima yangi kelgani: commitlar va o'zgargan fayllar (saytda "Hozir yangilash"dan oldin ko'rinadi).
+{
+  git -C "$REPO" log --no-merges --format='%h|%ad|%s' --date=format:'%Y-%m-%d %H:%M' -n 60 "$CUR..FETCH_HEAD" 2>/dev/null \
+    || git -C "$REPO" log --format='%h|%ad|%s' --date=format:'%Y-%m-%d %H:%M' -n 1 FETCH_HEAD
+} > "$UPD/changes.txt.tmp"
+git -C "$REPO" diff --stat=100 "$CUR" FETCH_HEAD 2>/dev/null | tail -n 80 > "$UPD/changed_files.txt.tmp" || true
+mv "$UPD/changes.txt.tmp" "$UPD/changes.txt"; mv "$UPD/changed_files.txt.tmp" "$UPD/changed_files.txt"
 
 if [ -n "$CUR" ] && [ "$CUR" = "$REMOTE" ]; then
   BEHIND=0
+  : > "$UPD/changes.txt"; : > "$UPD/changed_files.txt"
   write_status "up_to_date" "Eng so'nggi versiya o'rnatilgan."
   exit 0
 fi
@@ -102,7 +112,15 @@ fi
 
 # Baza zaxirasi - dastur to'xtagan paytda (izchil nusxa). Oxirgi 10 tasi saqlanadi.
 B="$BACKUPS/auto-$(date +%Y%m%d-%H%M%S)-$NEW"
-mkdir -p "$B" && cp -a "$STORE"/database/app.db* "$B"/ 2>>"$LOG" && log "Baza zaxirasi: $B"
+if mkdir -p "$B" && cp -a "$STORE"/database/app.db* "$B"/ 2>>"$LOG"; then
+  log "Baza zaxirasi: $B"
+else
+  log "XATO: baza zaxirasini olib bo'lmadi - yangilash to'xtatildi, eski versiya qayta ishga tushirildi."
+  if docker inspect "$PREV" >/dev/null 2>&1; then docker rename "$PREV" "$APP" && docker start "$APP" >/dev/null; fi
+  docker restart "$BRIDGE" >/dev/null 2>&1
+  write_status "error" "Baza zaxirasini olib bo'lmadi - yangilanmadi, eski versiya ishlayapti."
+  exit 1
+fi
 ls -1dt "$BACKUPS"/auto-* 2>/dev/null | tail -n +11 | xargs -r rm -rf
 
 run_app() {
@@ -122,6 +140,7 @@ if run_app "$NEW" && healthy; then
   docker restart "$BRIDGE" >/dev/null 2>&1
   docker update --restart=no "$PREV" >/dev/null 2>&1
   CUR="$NEW"; CUR_SUBJ="$REMOTE_SUBJ"; BEHIND=0
+  cp "$UPD/changes.txt" "$UPD/last_changes.txt" 2>/dev/null; : > "$UPD/changes.txt"; : > "$UPD/changed_files.txt"
   printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$NEW" "$(js "$REMOTE_SUBJ")" > "$UPD/last_update"
   write_status "updated" "Yangilandi: $NEW"
   log "OK: $NEW ishga tushdi. Oldingisi $PREV nomi bilan to'xtatib saqlandi."

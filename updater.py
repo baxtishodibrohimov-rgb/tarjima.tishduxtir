@@ -9,10 +9,14 @@ STORAGE_DIR/update (hostda /opt/tarjima-storage/update):
                     update.sh'ni ishga tushiradi, skript faylni o'chiradi.
     status.json   - skript yozadi: joriy va GitHub'dagi versiya, holat, xabar.
     update.log    - skript logi (oxirgi qatorlari saytda ko'rinadi).
-    auto.off      - bor bo'lsa, GitHub'ga push bo'lganda avtomatik yangilash o'chirilgan.
+    changes.txt   - skript yozadi: GitHub'da bor, hali o'rnatilmagan commitlar (hash|sana|izoh).
+    changed_files.txt - o'zgargan fayllar ro'yxati (git diff --stat).
+    last_changes.txt  - oxirgi yangilanishda o'rnatilgan commitlar.
+    auto.on       - bor bo'lsa, GitHub'ga push bo'lganda avtomatik yangilanadi. Standart: YO'Q (o'chiq) -
+                    yangilash faqat "Hozir yangilash" tugmasi bilan.
 
-Avtomatik yangilash: hostdagi taymer har 2 daqiqada GitHub'ni tekshiradi; yangi commit bo'lsa
-yangi image quriladi, baza zaxiralanadi, yangi konteyner ishga tushadi va /health tekshiriladi -
+Hostdagi taymer har 5 daqiqada GitHub'ni tekshirib, nima yangi kelganini yozib qo'yadi. Yangilash
+(tugma yoki yoqilgan bo'lsa avtomatik) paytida yangi image quriladi, baza zaxiralanadi, yangi konteyner ishga tushadi va /health tekshiriladi -
 ishlamasa eski konteyner avtomatik qaytariladi.
 """
 import json
@@ -59,6 +63,22 @@ def _age_seconds(iso: str):
     return (datetime.now(timezone.utc) - t).total_seconds()
 
 
+def _text(name: str, limit: int = 20000) -> str:
+    try:
+        return (UPDATE_DIR / name).read_text(encoding="utf-8", errors="replace")[-limit:].strip()
+    except OSError:
+        return ""
+
+
+def _changes(name: str) -> list:
+    out = []
+    for line in _text(name).splitlines():
+        parts = line.split("|", 2)
+        if len(parts) == 3:
+            out.append({"hash": parts[0], "date": parts[1], "subject": parts[2]})
+    return out
+
+
 def _last_update():
     try:
         parts = (UPDATE_DIR / "last_update").read_text(encoding="utf-8").strip().split(" ", 2)
@@ -78,7 +98,10 @@ def update_status() -> dict:
         "status": status,
         "checked_ago_sec": round(age) if age is not None else None,
         "pending_request": _read_json("request.json"),
-        "auto": not (UPDATE_DIR / "auto.off").exists(),
+        "auto": (UPDATE_DIR / "auto.on").exists(),
+        "changes": _changes("changes.txt"),
+        "changed_files": _text("changed_files.txt"),
+        "last_changes": _changes("last_changes.txt"),
         "last_update": _last_update(),
         "log": _log_tail(),
     }
@@ -118,9 +141,9 @@ async def set_auto(request: Request):
     if not isinstance(body, dict) or "enabled" not in body:
         raise HTTPException(400, "'enabled' kerak.")
     UPDATE_DIR.mkdir(parents=True, exist_ok=True)
-    flag = UPDATE_DIR / "auto.off"
+    flag = UPDATE_DIR / "auto.on"
     if body["enabled"]:
-        flag.unlink(missing_ok=True)
-    else:
         flag.write_text("1", encoding="utf-8")
-    return {"ok": True, "auto": not flag.exists()}
+    else:
+        flag.unlink(missing_ok=True)
+    return {"ok": True, "auto": flag.exists()}

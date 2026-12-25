@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Avtomatik yangilashni serverga BIR MARTA o'rnatadi (root sifatida):
 #   cd /opt/tarjima && git fetch -q origin <branch> && git show FETCH_HEAD:deploy/install-updater.sh | bash -s -- <branch>
-# Qiladi: update.sh ni /opt/tarjima-deploy ga qo'yadi, systemd taymer (har 2 daqiqa GitHub tekshiruvi) va
-# saytdagi tugma uchun .path unit'ni yoqadi, keyin darhol bir marta ishga tushiradi.
+# Qiladi: update.sh ni /opt/tarjima-deploy ga qo'yadi, saytdagi tugma uchun .path unit'ni va GitHub'ni
+# tekshiruvchi taymerni yoqadi. O'zi HECH NARSANI YANGILAMAYDI: avtomatik yangilash o'chiq turadi,
+# yangilash faqat saytdagi "Hozir yangilash" tugmasi yoki `/opt/tarjima-deploy/update.sh now` bilan.
 set -euo pipefail
 BRANCH="${1:-fix/learning-studio-latency-errors}"
 REPO=/opt/tarjima
@@ -40,7 +41,7 @@ UNIT
 
 cat > /etc/systemd/system/tarjima-update-auto.service <<'UNIT'
 [Unit]
-Description=Darslik Studiyasi: GitHub'dagi yangi versiyani tekshirish va o'rnatish
+Description=Darslik Studiyasi: GitHub'dagi yangi versiyani tekshirish
 After=docker.service
 [Service]
 Type=oneshot
@@ -49,17 +50,19 @@ UNIT
 
 cat > /etc/systemd/system/tarjima-update-auto.timer <<'UNIT'
 [Unit]
-Description=Darslik Studiyasi: har 2 daqiqada yangilanish tekshiruvi
+Description=Darslik Studiyasi: har 5 daqiqada yangilanish tekshiruvi
 [Timer]
 OnBootSec=2min
-OnUnitInactiveSec=2min
+OnUnitInactiveSec=5min
 [Install]
 WantedBy=timers.target
 UNIT
 
 systemctl daemon-reload
 systemctl enable --now tarjima-update.path tarjima-update-auto.timer
-echo "O'rnatildi. Branch: $BRANCH. Birinchi tekshiruv boshlanmoqda..."
+rm -f /opt/tarjima-storage/update/auto.on   # avtomatik yangilash o'chiq
+echo "O'rnatildi. Branch: $BRANCH. Avtomatik yangilash O'CHIQ. Tekshirilmoqda..."
 systemctl start tarjima-update-auto.service || true
 echo "--- holat:"; cat /opt/tarjima-storage/update/status.json 2>/dev/null || true
-echo "--- log:"; tail -n 15 /opt/tarjima-storage/update/update.log 2>/dev/null || true
+echo "--- GitHub'da yangi (hali o'rnatilmagan):"; cat /opt/tarjima-storage/update/changes.txt 2>/dev/null || true
+echo "Yangilash uchun: saytda Sozlamalar -> Dasturni yangilash, yoki: /opt/tarjima-deploy/update.sh now"

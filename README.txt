@@ -320,8 +320,11 @@ AGENT (CLAUDE) VA AVTOMATIK YANGILASH
   https://<domen>/mcp manziliga ulanadi (agent_mcp.py) va quvurni asboblar orqali boshqaradi.
   Plagin: claude-plugin/darslik-studiyasi.
 - Sozlamalar -> "Dasturni yangilash" (super-admin): serverdagi deploy/update.sh bilan ishlaydi.
+  Avtomatik yangilash standart O'CHIQ: server GitHub'ni har 5 daqiqada faqat tekshiradi va nima yangi
+  kelganini (commitlar, o'zgargan fayllar) saytda ko'rsatadi; yangilash faqat "Hozir yangilash" tugmasi bilan.
   Serverga bir marta o'rnatish (root):
     cd /opt/tarjima && git fetch -q origin fix/learning-studio-latency-errors
     git show FETCH_HEAD:deploy/install-updater.sh | bash
-  Shundan keyin GitHub'ga push qilingan har yangi commit 2 daqiqa ichida o'rnatiladi
-  (baza zaxirasi, /health tekshiruvi, ishlamasa eski versiyaga qaytish).
+  Serverda qo'lda darhol yangilash: /opt/tarjima-deploy/update.sh now
+  Har yangilashda: baza zaxirasi (/opt/tarjima-backups/auto-*), /health tekshiruvi, ishlamasa eski
+  versiya (tarjima-app-prev) avtomatik qaytariladi.

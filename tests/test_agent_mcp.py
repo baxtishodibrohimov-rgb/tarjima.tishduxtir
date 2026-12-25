@@ -196,7 +196,7 @@ def test_deleted_token_stops_working(client):
 
 def test_update_status_not_installed(client):
     d = client.get("/api/admin/update").json()
-    assert d["installed"] is False and d["auto"] is True
+    assert d["installed"] is False and d["auto"] is False  # avtomatik yangilash standart o'chiq
 
 
 def test_update_request_and_auto_toggle(client):
@@ -204,9 +204,10 @@ def test_update_request_and_auto_toggle(client):
     assert d["pending_request"]["mode"] == "update"
     req = json.loads((updater.UPDATE_DIR / "request.json").read_text())
     assert req["by"] == "admin"
-    assert client.post("/api/admin/update/auto", json={"enabled": False}).json()["auto"] is False
-    assert (updater.UPDATE_DIR / "auto.off").exists()
     assert client.post("/api/admin/update/auto", json={"enabled": True}).json()["auto"] is True
+    assert (updater.UPDATE_DIR / "auto.on").exists()
+    assert client.post("/api/admin/update/auto", json={"enabled": False}).json()["auto"] is False
+    assert not (updater.UPDATE_DIR / "auto.on").exists()
 
 
 def test_update_status_reads_host_files(client):
@@ -215,10 +216,15 @@ def test_update_status_reads_host_files(client):
         "checked_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()}))
     (updater.UPDATE_DIR / "update.log").write_text("qator1\nqator2\n")
     (updater.UPDATE_DIR / "last_update").write_text("2026-12-25T10:00:00Z abc1234 Yangi narsa qo'shildi\n")
+    (updater.UPDATE_DIR / "changes.txt").write_text("f60a637|2026-12-25 11:30|Agent ulanishi\nab12cd3|2026-12-25 11:00|Tuzatish\n")
+    (updater.UPDATE_DIR / "changed_files.txt").write_text(" app.py | 10 +++\n")
     d = client.get("/api/admin/update").json()
     assert d["installed"] is True and d["status"]["state"] == "up_to_date"
     assert d["log"].endswith("qator2")
     assert d["last_update"]["subject"] == "Yangi narsa qo'shildi"
+    assert [c["hash"] for c in d["changes"]] == ["f60a637", "ab12cd3"]
+    assert d["changes"][0]["subject"] == "Agent ulanishi"
+    assert "app.py" in d["changed_files"]
 
 
 def test_agent_token_of_regular_user_cannot_update():
