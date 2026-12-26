@@ -69,7 +69,7 @@ def project_files(v: dict) -> list:
     for r in db.fetchall("SELECT kind, path FROM results WHERE video_id = ? ORDER BY created_at", (vid,)):
         results[r["kind"]] = r["path"]
 
-    add("🎬 Asl video", v["path"], "video")
+    add("🎬 Ruscha video (asl)", v["path"], "video")
     add("🇺🇿 O'zbekcha video", v["final_video_path"], "video")
     add("🇺🇿 O'zbekcha video, subtitrli", v["subtitled_video_path"], "video")
     for t in tracks:
@@ -77,8 +77,8 @@ def project_files(v: dict) -> list:
         add(f"🇺🇿 O'zbekcha video ({name})", t["final_video_path"], "video")
         add(f"🇺🇿 O'zbekcha video ({name}), subtitrli", t["subtitled_video_path"], "video")
     if learning:
-        add("🇷🇺 Ruscha o'rganish videosi", learning["export_video_path"] or learning["final_video_path"], "video")
-        add("🇷🇺 Ruscha o'rganish videosi, subtitrli", learning["subtitled_video_path"], "video")
+        add("🎓 Learning video (ruscha o'rganish)", learning["export_video_path"] or learning["final_video_path"], "video")
+        add("🎓 Learning video, subtitrli", learning["subtitled_video_path"], "video")
     for kind, label in RESULT_LABELS:
         add(label, results.get(kind), "file")
         if kind == "srt_uz_final":

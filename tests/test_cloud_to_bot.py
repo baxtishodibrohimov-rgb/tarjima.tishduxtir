@@ -157,7 +157,7 @@ def test_whole_project_goes_to_bot_as_one_item(client, monkeypatch):
     assert FakeTelegram.sent[1][1] == "Dars — O'zbekcha video.mp4"
     item_id = db.fetchone("SELECT bot_item_id FROM videos WHERE id = ?", (vid,))["bot_item_id"]
     groups = ideaflow_bot.item_groups(item_id)
-    assert [g[1] for g in groups] == ["🎬 Asl video", "🇺🇿 O'zbekcha video", "📄 O'zbekcha tarjima (SRT)",
+    assert [g[1] for g in groups] == ["🎬 Ruscha video (asl)", "🇺🇿 O'zbekcha video", "📄 O'zbekcha tarjima (SRT)",
                                       "🎵 O'zbekcha dublyaj audio", "🗄 Tiklash arxivi"]
     buttons = [b["text"] for row in ideaflow_bot.item_keyboard(item_id) for b in row]
     assert buttons[:3] == ["🇺🇿 O'zbekcha video", "📄 O'zbekcha tarjima (SRT)", "🎵 O'zbekcha dublyaj audio"]
