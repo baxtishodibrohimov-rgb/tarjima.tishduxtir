@@ -1132,6 +1132,20 @@
     </div>
   </details>
 
+  <details class="card settings-collapsible" id="localSttCard" ontoggle="if (this.open) loadLocalSttSettings()">
+    <summary>Lokal Whisper (bepul matn olish)</summary>
+    <div class="settings-panel-body">
+    <p class="hint">Matn serverning o‘zida olinadi — API kalit va pul kerak emas. Model birinchi ishlatilganda bir marta yuklab olinadi. Kattaroq model aniqroq, lekin sekinroq va ko‘proq xotira oladi.</p>
+    <label class="field">Model</label>
+    <select id="localWhisperModel" onchange="saveLocalSttModel(this.value)">
+      <option value="small">small — tez, ~0.5 GB (sifat o‘rtacha)</option>
+      <option value="medium">medium — muvozanat, ~1.5 GB</option>
+      <option value="large-v3-turbo">large-v3-turbo — eng aniq, ~1.6 GB (ko‘proq xotira)</option>
+    </select>
+    <div class="status" id="localSttStatus"></div>
+    </div>
+  </details>
+
   <details class="card settings-collapsible">
     <summary>OpenAI TTS standart qiymatlari</summary>
     <div class="settings-panel-body">
@@ -3703,6 +3717,9 @@ function sttProviderChoice() {
 }
 
 function sttProviderHint(provider, v) {
+  if (provider === 'local') {
+    return "Bepul: matn serverning o'zida olinadi (API kalit va pul kerak emas), so'z vaqtlari va spikerlar bilan. Sekinroq: 1 soatlik dars taxminan 30–90 daqiqa (model va server yadrolariga bog'liq). Model: Sozlamalar → Lokal Whisper.";
+  }
   if (provider === 'elevenlabs') {
     return "Butun audio bitta so'rovda yuboriladi (bo'laklarga bo'linmaydi), so'z vaqtlari va spikerlar bilan. Narx: soatiga ~$0.22 (atamalar bilan +20%). Kalit: Sozlamalar → API kalitlar → ElevenLabs.";
   }
@@ -3747,6 +3764,7 @@ function renderTranscriptStage(v) {
       <div class="row" style="margin:10px 0 4px; gap:18px;">
         <label style="display:flex; gap:6px; align-items:center;"><input type="radio" name="sttProvider-${v.id}" value="elevenlabs" ${sttProvider === 'elevenlabs' ? 'checked' : ''} onchange="onSttProviderChange('${v.id}')"> ElevenLabs Scribe (tavsiya)</label>
         <label style="display:flex; gap:6px; align-items:center;"><input type="radio" name="sttProvider-${v.id}" value="openai" ${sttProvider === 'openai' ? 'checked' : ''} onchange="onSttProviderChange('${v.id}')"> OpenAI Whisper</label>
+        <label style="display:flex; gap:6px; align-items:center;"><input type="radio" name="sttProvider-${v.id}" value="local" ${sttProvider === 'local' ? 'checked' : ''} onchange="onSttProviderChange('${v.id}')"> Lokal Whisper (bepul)</label>
       </div>
       <p class="hint" id="sttProviderHint-${v.id}">${sttProviderHint(sttProvider, v)}</p>
       <div class="row" style="gap:18px; flex-wrap:wrap;">
@@ -3786,12 +3804,14 @@ function renderTranscriptStage(v) {
   } else if (status === 'transcribing') {
     badge = v.blocked_reason ? stageStatusBadge(BLOCKED_LABELS[v.blocked_reason], 'error') : stageStatusBadge('Ishlanmoqda...', 'active');
     body = `<div class="progress-wrap"><div class="progress-bar" data-live-progress="transcription" style="width:${v.progress || 0}%;"></div></div>`;
-    if (v.stt_provider === 'elevenlabs') {
-      body += `<p class="hint">ElevenLabs Scribe: ${escapeHtml(v.message || '')}</p><div class="row">`;
+    if (v.stt_provider === 'elevenlabs' || v.stt_provider === 'local') {
+      body += `<p class="hint">${v.stt_provider === 'local' ? 'Lokal Whisper (bepul)' : 'ElevenLabs Scribe'}: ${escapeHtml(v.message || '')}</p>`;
+      if (v.blocked_reason && v.error) body += `<p class="hint" style="color:var(--danger, #c0392b); white-space:pre-wrap;">${escapeHtml(v.error)}</p>`;
+      body += `<div class="row">`;
       body += v.blocked_reason
         ? `<button class="action" onclick="jobAction('${v.id}','resume', this)">Qayta urinish</button>
            <button class="small-btn" onclick="jobAction('${v.id}','cancel', this)">Bekor qilish</button>`
-        : '';
+        : (v.stt_provider === 'local' ? `<button class="small-btn" onclick="jobAction('${v.id}','cancel', this)">Bekor qilish</button>` : '');
       body += `</div>`;
       return `<div class="stage"><div class="stage-head"><h3>Matn olish va tahrirlash</h3>${badge}</div>${body}</div>`;
     }
@@ -6806,6 +6826,24 @@ async function setAutoUpdate(enabled) {
     await apiFetch('/api/admin/update/auto', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
     loadUpdateStatus();
   } catch (e) { alert(e.message); }
+}
+
+async function loadLocalSttSettings() {
+  try {
+    const [st, settings] = await Promise.all([apiFetch('/api/local-stt/status'), apiFetch('/api/settings')]);
+    document.getElementById('localWhisperModel').value = settings.local_whisper_model || 'medium';
+    const loaded = Object.entries(st.whisper || {}).filter(([, ok]) => ok).map(([m]) => m);
+    setStatus('localSttStatus', !st.installed
+      ? 'Lokal Whisper hali o‘rnatilmagan — Dasturni yangilash kerak.'
+      : `O‘rnatilgan. Yuklangan modellar: ${loaded.length ? loaded.join(', ') : 'hali yo‘q (birinchi ishlatilganda yuklanadi)'} · spiker modeli: ${st.diarization ? 'bor' : 'birinchi marta yuklanadi'} · ${st.threads} oqim.`,
+      st.installed ? '' : 'err');
+  } catch (e) { setStatus('localSttStatus', e.message, 'err'); }
+}
+async function saveLocalSttModel(model) {
+  try {
+    await apiFetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ local_whisper_model: model }) });
+    loadLocalSttSettings();
+  } catch (e) { setStatus('localSttStatus', e.message, 'err'); }
 }
 
 /* ============ BIRLASHTIRISH: VIDEO + AUDIO + SUBTITR ============ */

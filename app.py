@@ -899,11 +899,17 @@ async def transcribe_endpoint(video_id: str, language: str = Form(""), instructi
     if not v:
         raise HTTPException(404, "Video topilmadi.")
     _validate_transcribe_language(language)
-    if stt_provider not in ("openai", "elevenlabs"):
+    if stt_provider not in ("openai", "elevenlabs", "local"):
         raise HTTPException(400, "Noma'lum matn olish provayderi.")
     if num_speakers and not (1 <= num_speakers <= 32):
         raise HTTPException(400, "Spikerlar soni 1 dan 32 gacha bo'lishi kerak.")
-    if stt_provider == "elevenlabs":
+    if stt_provider == "local":
+        import local_stt
+        if v["status"] not in ("uploaded", "segments_ready", "transcription_ready", "cancelled"):
+            raise HTTPException(400, f"Video holati '{v['status']}' - matn olishni boshlab bo'lmaydi.")
+        if not local_stt.is_installed():
+            raise HTTPException(400, "Lokal Whisper hali o'rnatilmagan - Sozlamalar -> Dasturni yangilash.")
+    elif stt_provider == "elevenlabs":
         if v["status"] not in ("uploaded", "segments_ready", "transcription_ready", "cancelled"):
             raise HTTPException(400, f"Video holati '{v['status']}' - matn olishni boshlab bo'lmaydi.")
         if not keys_manager.has_any_active_key(provider="elevenlabs"):
@@ -1031,6 +1037,14 @@ async def upload_original_transcript_srt_endpoint(video_id: str, file: UploadFil
 @app.get("/api/glossary/groups")
 async def glossary_groups_endpoint():
     return {"groups": glossary_data.GLOSSARY_GROUPS}
+
+
+@app.get("/api/local-stt/status")
+async def local_stt_status_endpoint():
+    """Lokal (bepul) Whisper: kutubxonalar o'rnatilganmi, qaysi modellar yuklangan, nechta oqim."""
+    import local_stt
+    from storage import STORAGE_DIR
+    return local_stt.model_status(STORAGE_DIR)
 
 
 @app.get("/api/transcribe-languages")
@@ -3499,6 +3513,8 @@ async def get_video_costs(video_id: str):
 DEFAULT_SETTINGS = {
     "aisha_default_voice": "Gulnoza", "aisha_default_mood": "Neutral", "aisha_default_speed": "1.0",
     "openai_default_voice": "alloy", "openai_default_instructions": "",
+    # Lokal (bepul) Whisper modeli: small | medium | large-v3-turbo
+    "local_whisper_model": "medium",
     "default_language": "", "default_stretch_to_fit": "true",
     # Matn olish: qo'shimcha uydirma iboralar (har qatorda bittadan).
     "hallucination_phrases": "",

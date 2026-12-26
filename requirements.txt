@@ -5,3 +5,6 @@ httpx==0.27.2
 imageio-ffmpeg==0.5.1
 cryptography==43.0.1
 Pillow==11.0.0
+# Lokal (bepul) matn olish: faster-whisper + spikerlarni ajratish (local_stt.py)
+faster-whisper==1.2.1
+sherpa-onnx==2.0.4

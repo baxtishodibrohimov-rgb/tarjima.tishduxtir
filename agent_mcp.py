@@ -240,7 +240,7 @@ def next_step(v: dict) -> str:
     if st in ACTIVE_STATUSES:
         return "Jarayon ketmoqda - kutish(...) bilan tugashini kuting."
     if st in ("uploaded", "cancelled"):
-        return ("Matn olish: matn_olish(provayder='elevenlabs') - bo'laklash shart emas. "
+        return ("Matn olish: matn_olish(provayder='elevenlabs') yoki bepul matn_olish(provayder='local') - bo'laklash shart emas. "
                 "OpenAI Whisper kerak bo'lsa avval bolaklash(), keyin matn_olish(provayder='openai').")
     if st == "segments_ready":
         return "Bo'laklar tayyor: matn_olish(provayder='openai')."
@@ -384,9 +384,11 @@ async def t_video(ctx: Ctx, a: dict):
     if v["status"] in ("uploaded", "segments_ready", "cancelled") and v.get("duration"):
         import stt_elevenlabs
         import transcription
+        import local_stt
         out["taxminiy_narx_usd"] = {
             "matn_olish_elevenlabs": round(stt_elevenlabs.estimate_cost(v["duration"], True), 3),
-            "matn_olish_openai": round(transcription.estimate_whisper_cost(v["duration"]), 3)}
+            "matn_olish_openai": round(transcription.estimate_whisper_cost(v["duration"]), 3),
+            "matn_olish_lokal": 0.0 if local_stt.is_installed() else "o'rnatilmagan"}
     return out
 
 
@@ -429,10 +431,11 @@ async def t_bolaklash(ctx: Ctx, a: dict):
     return await ctx.call("POST", f"/api/videos/{_req(a, 'video_id')}/segment")
 
 
-@tool("matn_olish", "PULLIK. Videodan original matn olishni boshlaydi. Oldin video() dagi taxminiy narxni foydalanuvchiga ayting. "
-      "Keyin kutish() bilan tugashini kuting.", {
+@tool("matn_olish", "Videodan original matn olishni boshlaydi. elevenlabs/openai PULLIK (oldin video() dagi taxminiy narxni ayting); "
+      "local - BEPUL, serverning o'zida (sekinroq: 1 soatlik dars ~30-90 daqiqa). Keyin kutish() bilan tugashini kuting.", {
           **VID,
-          "provayder": {"type": "string", "enum": ["elevenlabs", "openai"], "description": "Standart elevenlabs."},
+          "provayder": {"type": "string", "enum": ["elevenlabs", "openai", "local"],
+                        "description": "Standart elevenlabs. local - bepul lokal Whisper (spikerlarni ham ajratadi)."},
           "til": {"type": "string", "description": "Til kodi (ru, en, ...); bo'sh - avtomatik aniqlash."},
           "mavzu": {"type": "string", "description": "Lug'at mavzu guruhi (holat() dagi mavzu_guruhlari)."},
           "korsatma": {"type": "string", "description": "Whisper uchun qo'shimcha ko'rsatma."},

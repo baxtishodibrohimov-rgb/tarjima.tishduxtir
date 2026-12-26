@@ -19,6 +19,8 @@ saqlab qolishga imkon beradi.
 """
 import asyncio
 import json
+import os
+import sys
 import shutil
 import time
 import traceback
@@ -655,6 +657,9 @@ async def run_transcription_job(video_id: str):
     if (video["stt_provider"] or "openai") == "elevenlabs":
         await run_elevenlabs_transcription(video_id)
         return
+    if video["stt_provider"] == "local":
+        await run_local_transcription(video_id)
+        return
     pending_chunks = db.fetchall(
         "SELECT * FROM chunks WHERE video_id = ? AND status = 'pending' ORDER BY chunk_index ASC", (video_id,))
 
@@ -944,6 +949,155 @@ async def run_elevenlabs_transcription(video_id: str):
         log(video_id, f"XATO (ElevenLabs): {e}\n{traceback.format_exc()[-400:]}")
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+_LOCAL_STT_LOCK: asyncio.Lock = None
+
+
+def _local_stt_lock() -> asyncio.Lock:
+    """Lokal Whisper protsessorni to'liq band qiladi - bir vaqtda faqat bitta video."""
+    global _LOCAL_STT_LOCK
+    if _LOCAL_STT_LOCK is None:
+        _LOCAL_STT_LOCK = asyncio.Lock()
+    return _LOCAL_STT_LOCK
+
+
+def extract_wav16k(video_path: Path, work_dir: Path) -> Path:
+    """Lokal Whisper va spiker modeli uchun 16 kHz mono 16-bit WAV."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out = work_dir / "audio16k.wav"
+    transcription._run_ffmpeg([transcription.ffmpeg_exe(), "-y", "-i", str(video_path), "-vn", "-ac", "1",
+                               "-ar", "16000", "-c:a", "pcm_s16le", str(out)], "audio ajratish (16 kHz WAV)")
+    return out
+
+
+async def run_local_transcription(video_id: str):
+    """Lokal (bepul) matn olish: faster-whisper + sherpa-onnx spikerlar, alohida jarayonda.
+    Pul sarflanmaydi. Bekor qilish/to'xtatish bola jarayonni darhol to'xtatadi."""
+    import local_stt
+    import stt_elevenlabs
+    from storage import STORAGE_DIR
+    video = db.fetchone("SELECT * FROM videos WHERE id = ?", (video_id,))
+    if not local_stt.is_installed():
+        _update_video(video_id, blocked_reason="error", message="Lokal Whisper o'rnatilmagan.",
+                      error="faster-whisper/sherpa-onnx kutubxonalari topilmadi - dasturni yangilang.")
+        log(video_id, "XATO (lokal Whisper): kutubxonalar o'rnatilmagan.")
+        return
+    model = db.get_user_setting(video["owner_id"], "local_whisper_model") or local_stt.DEFAULT_MODEL
+    if model not in local_stt.MODELS:
+        model = local_stt.DEFAULT_MODEL
+    work_dir = CHUNKS_DIR / video_id / "local"
+    loop = asyncio.get_event_loop()
+    proc = None
+    lock = _local_stt_lock()
+    if lock.locked():
+        _update_video(video_id, progress=0, message="Navbatda: lokal Whisper boshqa videoni qayta ishlamoqda...")
+    async with lock:
+        try:
+            if CANCEL_FLAGS.get(video_id) or PAUSE_FLAGS.get(video_id):
+                raise asyncio.CancelledError()
+            _update_video(video_id, progress=2, message="Audio ajratilmoqda (16 kHz)...")
+            source = Path(video["path"])
+            audio = await loop.run_in_executor(None, extract_wav16k, source, work_dir)
+            duration = float(video["duration"] or 0) or transcription.get_duration_seconds(source)
+            if not video["duration"]:
+                _update_video(video_id, duration=duration)
+            lang = (video["language"] or "")[:2]
+            prompt = transcription.build_prompt(lang, video["instruction"] or "", group=video["topic_group"] or None)
+            hotwords = ", ".join(stt_elevenlabs.keyterms_for(lang or "ru", video["topic_group"] or None))[:400]
+            out = work_dir / "result.json"
+            threads = local_stt.default_threads()
+            cmd = [sys.executable, "-m", "local_stt", "--audio", str(audio), "--out", str(out),
+                   "--models", str(local_stt.models_dir(STORAGE_DIR)), "--model", model, "--language", lang,
+                   "--threads", str(threads), "--prompt", prompt, "--hotwords", hotwords]
+            if video["diarize"]:
+                cmd.append("--diarize")
+                if video["num_speakers"]:
+                    cmd += ["--num-speakers", str(int(video["num_speakers"]))]
+            log(video_id, f"Lokal Whisper: model={model}, {threads} oqim, "
+                          f"{'spikerlar ajratiladi' if video['diarize'] else 'spikerlarsiz'}, {duration / 60:.0f} daqiqa audio.")
+            started = time.time()
+            env = {**os.environ, "OMP_NUM_THREADS": str(threads), "PYTHONUNBUFFERED": "1"}
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                cwd=str(Path(__file__).resolve().parent), env=env,
+                preexec_fn=(lambda: os.nice(10)) if hasattr(os, "nice") else None)
+            stderr_tail = bytearray()
+
+            async def read_err():
+                while True:
+                    chunk = await proc.stderr.read(4096)
+                    if not chunk:
+                        return
+                    stderr_tail.extend(chunk)
+                    del stderr_tail[:-6000]
+            err_task = asyncio.create_task(read_err())
+            done = False
+            while True:
+                if CANCEL_FLAGS.get(video_id) or PAUSE_FLAGS.get(video_id):
+                    proc.kill()
+                    await proc.wait()
+                    raise asyncio.CancelledError()
+                try:
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=2)
+                except asyncio.TimeoutError:
+                    continue
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if msg.get("done"):
+                    done = True
+                elif "progress" in msg:
+                    pct = 5 + 93 * float(msg["progress"])
+                    elapsed = time.time() - started
+                    eta = ""
+                    if msg["progress"] > 0.03:
+                        left = elapsed / msg["progress"] - elapsed
+                        eta = f" · ~{max(1, round(left / 60))} daqiqa qoldi"
+                    _update_video(video_id, progress=round(pct, 1), message=f"{msg.get('message', '')}{eta}")
+                elif msg.get("message"):
+                    _update_video(video_id, message=msg["message"])
+                    log(video_id, f"Lokal Whisper: {msg['message']}")
+            code = await proc.wait()
+            await err_task
+            if code != 0 or not done or not out.exists():
+                tail = stderr_tail.decode("utf-8", "replace").strip().splitlines()[-12:]
+                if code in (-9, 137):
+                    reason = "jarayon to'xtatildi (ehtimol serverda xotira yetmadi - kichikroq model tanlang)"
+                else:
+                    reason = f"chiqish kodi {code}"
+                raise RuntimeError(f"Lokal Whisper xatosi: {reason}. " + " | ".join(tail)[-1500:])
+            data = json.loads(out.read_text(encoding="utf-8"))
+            words = data.get("words") or []
+            if not words:
+                raise RuntimeError("Lokal Whisper matn topmadi (audio bo'sh yoki til noto'g'ri tanlangan).")
+            took = time.time() - started
+            db.add_cost(video_id, "stt_local", 0.0,
+                        detail=f"Lokal Whisper ({model}), {duration / 3600:.2f} soat, {took / 60:.0f} daqiqada - bepul",
+                        owner_id=video["owner_id"])
+            spk = f", {data['speakers']} spiker" if data.get("speakers") else ""
+            await loop.run_in_executor(None, save_transcript_from_words, video_id, words,
+                                       (data.get("language") or "")[:2], None,
+                                       f" (lokal Whisper {model}, {took / 60:.0f} daqiqa{spk}, bepul)")
+        except asyncio.CancelledError:
+            if CANCEL_FLAGS.pop(video_id, None):
+                PAUSE_FLAGS.pop(video_id, None)
+                _update_video(video_id, status="uploaded", blocked_reason=None, progress=0,
+                              message="Bekor qilindi. Matn olishni qaytadan boshlashingiz mumkin.", error=None)
+                log(video_id, "Lokal Whisper bekor qilindi.")
+            else:
+                _update_video(video_id, blocked_reason="paused", message="To'xtatildi (davom ettirsangiz boshidan boshlanadi).")
+                log(video_id, "Lokal Whisper to'xtatildi.")
+        except Exception as e:
+            _update_video(video_id, blocked_reason="error", message="Lokal Whisper matn olishda xato.", error=str(e)[:2000])
+            log(video_id, f"XATO (lokal Whisper): {e}\n{traceback.format_exc()[-400:]}")
+        finally:
+            if proc and proc.returncode is None:
+                proc.kill()
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def set_segment_speaker(video_id: str, index: int, speaker) -> dict:
