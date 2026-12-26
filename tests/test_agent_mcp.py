@@ -297,3 +297,22 @@ def test_server_logs_superadmin_only():
     c.headers["Authorization"] = "Bearer dsa_begona"
     err, text = call(c, "server_loglari")
     assert err and "super-admin" in text
+
+
+def test_papka_yaratish_and_place_video(agent):
+    err, text = call(agent, "papka_yaratish", nomi="Implantologiya-test")
+    assert not err, text
+    top = json.loads(text)
+    assert top["yaratildi"] and top["parent_id"] is None
+    err, text = call(agent, "papka_yaratish", nomi="5-modul", ota_papka_id=top["id"])
+    sub = json.loads(text)
+    assert sub["yaratildi"] and sub["parent_id"] == top["id"]
+    err, text = call(agent, "papka_yaratish", nomi="5-MODUL", ota_papka_id=top["id"])
+    again = json.loads(text)
+    assert not err and again["yaratildi"] is False and again["id"] == sub["id"]
+    err, text = call(agent, "papka_yaratish", nomi="x", ota_papka_id="yoq-papka")
+    assert err and "404" in text
+    vid = _video()
+    err, text = call(agent, "papkaga_qoyish", video_id=vid, papka_id=sub["id"])
+    assert not err, text
+    assert db.fetchone("SELECT folder_id FROM videos WHERE id = ?", (vid,))["folder_id"] == sub["id"]

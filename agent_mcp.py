@@ -371,6 +371,27 @@ async def t_papkalar(ctx: Ctx, a: dict):
     return await ctx.call("GET", "/api/folders")
 
 
+@tool("papka_yaratish", "Kutubxonada yangi papka ochadi (ichki papka uchun ota_papka_id bering). Shu nomli papka "
+      "o'sha joyda bo'lsa, yangisini ochmaydi - mavjudini qaytaradi.", {
+          "nomi": {"type": "string", "description": "Papka nomi, masalan '5-modul'."},
+          "ota_papka_id": {"type": "string", "description": "Qaysi papka ichida (bo'sh - eng yuqori daraja). papkalar() dan."}},
+      ["nomi"])
+async def t_papka_yaratish(ctx: Ctx, a: dict):
+    name = _req(a, "nomi")[:120]
+    parent = str(a.get("ota_papka_id") or "").strip()
+    try:
+        made = await ctx.call("POST", "/api/folders", data={"name": name, "parent_id": parent})
+        return {"yaratildi": True, **made}
+    except ToolError as e:
+        if "HTTP 409" not in str(e):
+            raise
+    existing = next((f for f in await ctx.call("GET", "/api/folders")
+                     if (f["parent_id"] or "") == parent and f["name"].casefold() == name.casefold()), None)
+    if not existing:
+        raise ToolError("Shu nomli papka bor, lekin topilmadi.")
+    return {"yaratildi": False, "xabar": "Bu papka allaqachon bor - shu ishlatiladi.", **existing}
+
+
 @tool("papkaga_qoyish", "Videoni papkaga qo'yish (papka_id bo'sh bo'lsa - papkadan chiqarish).",
       {**VID, "papka_id": {"type": "string"}}, ["video_id"])
 async def t_papkaga(ctx: Ctx, a: dict):
