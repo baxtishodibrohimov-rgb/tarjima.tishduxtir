@@ -1315,6 +1315,11 @@ async def run_daily_reviews():
 # ------------------------------------------------------------------ runtime
 
 async def _handle_update(update):
+    if update.get("my_chat_member"):
+        # Bot kanal/guruhga admin qilindi yoki chiqarildi - Video Baza kanali uchun eslab qolinadi.
+        import bot_section
+        bot_section.remember_chat_membership(update["my_chat_member"])
+        return
     if update.get("callback_query"):
         await handle_callback(update["callback_query"])
     elif update.get("message") or update.get("edited_message"):
@@ -1348,7 +1353,7 @@ async def _poll():
             try:
                 resp = await client.post(f"{IDEA_BOT_API_URL.rstrip('/')}/bot{IDEA_BOT_TOKEN}/getUpdates", json={
                     "offset": offset, "timeout": POLL_TIMEOUT,
-                    "allowed_updates": ["message", "edited_message", "callback_query"],
+                    "allowed_updates": ["message", "edited_message", "callback_query", "my_chat_member"],
                 })
                 data = resp.json()
                 if not data.get("ok"):

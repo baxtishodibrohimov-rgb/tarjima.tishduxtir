@@ -7,6 +7,7 @@ o'zgarsa ikkinchisida darhol ko'rinadi. Videoning o'zi Telegram'da saqlanadi
 qoladi; saytda ko'rish uchun mahalliy Bot API server orqali qaytarib olinadi.
 """
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -104,6 +105,101 @@ def _owner() -> dict:
     if not owner:
         raise HTTPException(409, "Bot hali ulanmagan: avval Telegram'da botga /start yozing.")
     return owner
+
+
+# ------------------------------------------------------------------ Video Baza kanali
+# Yuklangan videolar egasining shaxsiy chatiga emas, uning yopiq Telegram kanaliga yuboriladi (bot u yerda
+# admin). Server yoki bot ishlamay qolsa ham videolar kanalda turaveradi. Kanal tanlanmagan bo'lsa -
+# avvalgidek shaxsiy chat.
+CHANNEL_KEY = "video_base_channel"          # {"id": -100..., "title": "...", "type": "channel"}
+SEEN_KEY = "video_base_channels_seen"       # bot admin qilingan kanal/guruhlar (Sozlamalarda tanlash uchun)
+
+
+def _json_setting(key, default):
+    try:
+        return json.loads(db.get_setting(key) or "") or default
+    except ValueError:
+        return default
+
+
+def video_base_channel():
+    ch = _json_setting(CHANNEL_KEY, None)
+    return ch if isinstance(ch, dict) and ch.get("id") else None
+
+
+def target_chat_id(owner: dict):
+    ch = video_base_channel()
+    return int(ch["id"]) if ch else owner["telegram_chat_id"]
+
+
+def remember_chat_membership(upd: dict):
+    chat = upd.get("chat") or {}
+    if chat.get("type") not in ("channel", "supergroup", "group"):
+        return
+    new = upd.get("new_chat_member") or {}
+    seen = [c for c in _json_setting(SEEN_KEY, []) if c.get("id") != chat.get("id")]
+    if new.get("status") == "administrator":
+        seen.insert(0, {"id": chat["id"], "title": chat.get("title") or str(chat["id"]), "type": chat["type"],
+                        "can_post": bool(new.get("can_post_messages", chat["type"] != "channel")), "at": db.now()})
+    db.set_setting(SEEN_KEY, json.dumps(seen[:10], ensure_ascii=False))
+
+
+async def _tg(client, method: str, **params) -> dict:
+    resp = await client.post(_bot_url(method), data=params)
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if not data.get("ok"):
+        raise HTTPException(400, f"Telegram: {data.get('description') or resp.text[:200]}")
+    return data["result"]
+
+
+def _parse_chat_ref(raw: str) -> str:
+    raw = (raw or "").strip()
+    m = re.match(r"^(?:https?://)?t(?:elegram)?\.me/(?:c/(\d+)|([A-Za-z0-9_]{4,}))", raw)
+    if m:
+        return f"-100{m.group(1)}" if m.group(1) else "@" + m.group(2)
+    if re.fullmatch(r"-?\d{5,}", raw):
+        return raw if raw.startswith("-") else f"-100{raw}"
+    if re.fullmatch(r"@?[A-Za-z0-9_]{4,}", raw):
+        return raw if raw.startswith("@") else "@" + raw
+    raise HTTPException(400, "Kanal ID (-100...), @nomi yoki t.me havolasini kiriting.")
+
+
+@router.get("/channel")
+def get_channel():
+    seen = _json_setting(SEEN_KEY, [])
+    return {"channel": video_base_channel(), "seen": seen, "configured": bool(IDEA_BOT_TOKEN)}
+
+
+@router.post("/channel")
+async def set_channel(chat: str = Form(...)):
+    """Kanalni tekshiradi (bot admin va xabar yubora oladimi), sinov xabari yuboradi va saqlaydi."""
+    if not IDEA_BOT_TOKEN:
+        raise HTTPException(400, "Bot sozlanmagan (IDEA_BOT_TOKEN).")
+    ref = _parse_chat_ref(chat)
+    async with httpx.AsyncClient(timeout=30) as client:
+        info = await _tg(client, "getChat", chat_id=ref)
+        if info.get("type") not in ("channel", "supergroup", "group"):
+            raise HTTPException(400, "Bu kanal yoki guruh emas.")
+        me = await _tg(client, "getMe")
+        member = await _tg(client, "getChatMember", chat_id=info["id"], user_id=me["id"])
+        if member.get("status") not in ("administrator", "creator"):
+            raise HTTPException(400, f"Bot «{info.get('title')}» da admin emas. Kanal sozlamalarida botni admin qiling.")
+        if info["type"] == "channel" and not member.get("can_post_messages"):
+            raise HTTPException(400, "Botda «Xabar joylash» (Post messages) huquqi yo'q - kanal admin sozlamasida yoqing.")
+        await _tg(client, "sendMessage", chat_id=info["id"],
+                  text="✅ Darslik Studiyasi: 🎬 Video Baza shu kanalga ulandi. Bundan keyin yuklangan videolar shu yerga tushadi.")
+    ch = {"id": info["id"], "title": info.get("title") or str(info["id"]), "type": info["type"]}
+    db.set_setting(CHANNEL_KEY, json.dumps(ch, ensure_ascii=False))
+    return {"ok": True, "channel": ch}
+
+
+@router.delete("/channel")
+def clear_channel():
+    db.set_setting(CHANNEL_KEY, "")
+    return {"ok": True, "channel": None}
 
 
 def _folder(owner: dict, folder_id: str) -> dict:
@@ -390,7 +486,7 @@ def _start_upload(table, record_id, groups, title, folder_id, remove_after, owne
                f"bot_upload_progress = '', bot_upload_folder_id = ?, bot_upload_title = ? WHERE id = ?",
                (folder_id, title, record_id))
     asyncio.create_task(_upload_job(record_id, groups, title, folder_id, remove_after,
-                                    owner["id"], owner["telegram_chat_id"], table))
+                                    owner["id"], target_chat_id(owner), table))
 
 
 SEND_METHODS = {  # fayl turi -> (Bot API metodi, maydon nomi, MIME)
@@ -465,7 +561,12 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                     message = data.get("result") or {}
                     media = message.get(field) or message.get("document")
                     if not data.get("ok") or not media:
-                        raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}")
+                        hint = ""
+                        if video_base_channel() and re.search(r"chat not found|not enough rights|have no rights|"
+                                                              r"bot is not a member|kicked", resp.text, re.I):
+                            hint = (" — bot Video Baza kanalida admin emas yoki huquqi yo'q. Sozlamalar -> "
+                                    "Video Baza kanali bo'limida tekshiring.")
+                        raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}{hint}")
                     kind = g["kind"] if message.get(field) and g["kind"] != "file" else "file"
                     uploaded.append((g, media["file_id"], kind, filename, Path(part).stat().st_size))
                     done += 1
