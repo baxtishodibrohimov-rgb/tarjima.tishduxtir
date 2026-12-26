@@ -121,7 +121,7 @@ def test_local_transcription_end_to_end(tmp_path, monkeypatch):
     assert any(s.get("speaker") == 2 for s in segs)
     args = json.loads(log.read_text())
     assert "--diarize" in args and args[args.index("--num-speakers") + 1] == "2"
-    assert args[args.index("--model") + 1] == "medium" and args[args.index("--language") + 1] == "ru"
+    assert args[args.index("--model") + 1] == "large-v2" and args[args.index("--language") + 1] == "ru"
     cost = db.fetchone("SELECT amount_usd, detail FROM costs WHERE video_id = ? AND kind = 'stt_local'", (vid,))
     assert cost["amount_usd"] == 0 and "bepul" in cost["detail"]
     assert not (worker.CHUNKS_DIR / vid / "local").exists()
@@ -137,7 +137,7 @@ def test_local_transcription_uses_model_setting(tmp_path, monkeypatch):
         args = json.loads(log.read_text())
         assert args[args.index("--model") + 1] == "small" and "--diarize" not in args
     finally:
-        db.set_user_setting(owner, "local_whisper_model", "medium")
+        db.execute("DELETE FROM user_settings WHERE user_id = ? AND key = 'local_whisper_model'", (owner,))
 
 
 def test_child_crash_shows_full_reason(tmp_path, monkeypatch):

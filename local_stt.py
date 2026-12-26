@@ -24,10 +24,11 @@ import urllib.request
 import wave
 from pathlib import Path
 
-MODELS = ("small", "medium", "large-v3-turbo")
-DEFAULT_MODEL = "medium"
+MODELS = ("large-v2", "large-v3", "large-v3-turbo", "medium", "small")
+# large-v2 - OpenAI'ning whisper-1 API'si ishlatadigan modelning o'zi: sifat aynan bir xil.
+DEFAULT_MODEL = "large-v2"
 # Taxminiy disk hajmi (MB) - Sozlamalarda ko'rsatish uchun.
-MODEL_SIZE_MB = {"small": 480, "medium": 1500, "large-v3-turbo": 1600}
+MODEL_SIZE_MB = {"large-v2": 3100, "large-v3": 3100, "large-v3-turbo": 1600, "medium": 1500, "small": 480}
 
 _GH = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 SEGMENTATION_URL = f"{_GH}/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"

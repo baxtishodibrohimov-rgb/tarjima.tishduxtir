@@ -1138,9 +1138,11 @@
     <p class="hint">Matn serverning o‘zida olinadi — API kalit va pul kerak emas. Model birinchi ishlatilganda bir marta yuklab olinadi. Kattaroq model aniqroq, lekin sekinroq va ko‘proq xotira oladi.</p>
     <label class="field">Model</label>
     <select id="localWhisperModel" onchange="saveLocalSttModel(this.value)">
-      <option value="small">small — tez, ~0.5 GB (sifat o‘rtacha)</option>
-      <option value="medium">medium — muvozanat, ~1.5 GB</option>
-      <option value="large-v3-turbo">large-v3-turbo — eng aniq, ~1.6 GB (ko‘proq xotira)</option>
+      <option value="large-v2">large-v2 — OpenAI whisper-1 bilan aynan bir xil sifat, ~3 GB (tavsiya)</option>
+      <option value="large-v3">large-v3 — eng yangi, rus tilida biroz aniqroq, ~3 GB</option>
+      <option value="large-v3-turbo">large-v3-turbo — large-v3 ga yaqin sifat, ~3 baravar tezroq, ~1.6 GB</option>
+      <option value="medium">medium — o‘rtacha sifat, ~1.5 GB</option>
+      <option value="small">small — tez, sifat pastroq, ~0.5 GB</option>
     </select>
     <div class="status" id="localSttStatus"></div>
     </div>
@@ -3718,7 +3720,7 @@ function sttProviderChoice() {
 
 function sttProviderHint(provider, v) {
   if (provider === 'local') {
-    return "Bepul: matn serverning o'zida olinadi (API kalit va pul kerak emas), so'z vaqtlari va spikerlar bilan. Sekinroq: 1 soatlik dars taxminan 30–90 daqiqa (model va server yadrolariga bog'liq). Model: Sozlamalar → Lokal Whisper.";
+    return "Bepul: matn serverning o'zida olinadi (API kalit va pul kerak emas), so'z vaqtlari va spikerlar bilan. Sekinroq: OpenAI'dan ko'p marta sekin — large-v2 bilan 1 soatlik dars bir necha soat olishi mumkin (server yadrolariga bog'liq), turbo modeli ~3 baravar tezroq. Model: Sozlamalar → Lokal Whisper.";
   }
   if (provider === 'elevenlabs') {
     return "Butun audio bitta so'rovda yuboriladi (bo'laklarga bo'linmaydi), so'z vaqtlari va spikerlar bilan. Narx: soatiga ~$0.22 (atamalar bilan +20%). Kalit: Sozlamalar → API kalitlar → ElevenLabs.";
@@ -6831,7 +6833,7 @@ async function setAutoUpdate(enabled) {
 async function loadLocalSttSettings() {
   try {
     const [st, settings] = await Promise.all([apiFetch('/api/local-stt/status'), apiFetch('/api/settings')]);
-    document.getElementById('localWhisperModel').value = settings.local_whisper_model || 'medium';
+    document.getElementById('localWhisperModel').value = settings.local_whisper_model || 'large-v2';
     const loaded = Object.entries(st.whisper || {}).filter(([, ok]) => ok).map(([m]) => m);
     setStatus('localSttStatus', !st.installed
       ? 'Lokal Whisper hali o‘rnatilmagan — Dasturni yangilash kerak.'

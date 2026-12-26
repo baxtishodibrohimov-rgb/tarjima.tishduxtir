@@ -16,7 +16,7 @@ Siz foydalanuvchining yordamchisisiz. Stomatologiya dars videolarini (asosan rus
 
 ## Quvur (tartib bilan)
 1. **Matn olish**
-   - Bepul: `matn_olish(provayder='local')` - serverning o'zidagi Whisper, spikerlarni ham ajratadi. Pul ketmaydi, lekin sekinroq (1 soatlik dars ~30–90 daqiqa). Foydalanuvchi tejashni xohlasa yoki shoshilmasa shuni taklif qiling.
+   - Bepul: `matn_olish(provayder='local')` - serverning o'zidagi Whisper, spikerlarni ham ajratadi. Pul ketmaydi, lekin ancha sekin (standart large-v2 bilan 1 soatlik dars bir necha soat; sifat OpenAI whisper-1 bilan bir xil). Foydalanuvchi tejashni xohlasa yoki shoshilmasa shuni taklif qiling.
    - Standart: `matn_olish(provayder='elevenlabs')`. Bo'laklash shart emas, so'z vaqtlari aniq, spikerlarni ajratadi.
    - OpenAI Whisper bilan: avval `bolaklash`, keyin `matn_olish(provayder='openai')`.
    - Til noma'lum bo'lsa `til`ni bo'sh qoldiring. Mavzu ma'lum bo'lsa `mavzu`ni bering (atamalar to'g'ri chiqadi).

@@ -432,7 +432,7 @@ async def t_bolaklash(ctx: Ctx, a: dict):
 
 
 @tool("matn_olish", "Videodan original matn olishni boshlaydi. elevenlabs/openai PULLIK (oldin video() dagi taxminiy narxni ayting); "
-      "local - BEPUL, serverning o'zida (sekinroq: 1 soatlik dars ~30-90 daqiqa). Keyin kutish() bilan tugashini kuting.", {
+      "local - BEPUL, serverning o'zida (sifat whisper-1 bilan bir xil, lekin ancha sekin: 1 soatlik dars bir necha soat). Keyin kutish() bilan tugashini kuting.", {
           **VID,
           "provayder": {"type": "string", "enum": ["elevenlabs", "openai", "local"],
                         "description": "Standart elevenlabs. local - bepul lokal Whisper (spikerlarni ham ajratadi)."},

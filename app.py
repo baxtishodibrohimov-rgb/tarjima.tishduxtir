@@ -3513,8 +3513,8 @@ async def get_video_costs(video_id: str):
 DEFAULT_SETTINGS = {
     "aisha_default_voice": "Gulnoza", "aisha_default_mood": "Neutral", "aisha_default_speed": "1.0",
     "openai_default_voice": "alloy", "openai_default_instructions": "",
-    # Lokal (bepul) Whisper modeli: small | medium | large-v3-turbo
-    "local_whisper_model": "medium",
+    # Lokal (bepul) Whisper modeli: large-v2 (whisper-1 bilan bir xil) | large-v3 | large-v3-turbo | medium | small
+    "local_whisper_model": "large-v2",
     "default_language": "", "default_stretch_to_fit": "true",
     # Matn olish: qo'shimcha uydirma iboralar (har qatorda bittadan).
     "hallucination_phrases": "",
