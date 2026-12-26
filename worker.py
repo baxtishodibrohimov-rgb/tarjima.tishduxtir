@@ -1844,6 +1844,7 @@ async def render_video(video_id: str):
         _update_video(video_id, status="completed", blocked_reason=None, final_video_status="ready",
                       final_video_path=str(out_path), message="Yakuniy video tayyor.", error=None)
         log(video_id, "Yakuniy video tayyor.")
+        _bot_sync(video_id)
     except Exception as e:
         if _interrupted_by_restart(video_id, e, "Video yig'ish"):
             return
@@ -2090,6 +2091,7 @@ async def render_track_video(video_id: str, provider: str):
         db.execute("UPDATE audio_tracks SET final_video_status = 'ready', final_video_path = ?, error = NULL, "
                    "updated_at = ? WHERE id = ?", (str(out_path), db.now(), track["id"]))
         log(video_id, f"[{label}] Qo'shimcha yakuniy video tayyor.")
+        _bot_sync(video_id)
     except Exception as e:
         if _interrupted_by_restart(video_id, e, "Qo'shimcha trek videosi"):
             return
@@ -2120,6 +2122,15 @@ async def track_render_consumer():
 #     hech qanday SRT YARATMAYDI - faqat foydalanuvchi yuklagan faylni
 #     o'zgartirmasdan saqlaydi va o'qiydi.
 # ---------------------------------------------------------------------------
+
+def _bot_sync(video_id: str):
+    """Yangi video varianti tayyor bo'ldi - Video Baza guruhidagi darsga (avtomatik yuborilgan bo'lsa) qo'shiladi."""
+    try:
+        import bot_section
+        bot_section.sync_library_videos([video_id])
+    except Exception as e:
+        print(f"[worker] Video Baza sinxroni: {e}", flush=True)
+
 
 def cleanup_learning_track(video_id: str, delete_record: bool = False):
     """Learning trekining TTS job va hosila fayllarini xavfsiz tozalaydi.
@@ -2726,6 +2737,7 @@ async def burn_subtitles_job(video_id: str, provider: str = None):
             _update_video(video_id, subtitled_video_status="ready", subtitled_video_path=str(out_path),
                            subtitled_video_error=None)
         log(video_id, f"{label}Subtitrli video tayyor.")
+        _bot_sync(video_id)
     except Exception as e:
         if _interrupted_by_restart(video_id, e, "Subtitr kuydirish"):
             return

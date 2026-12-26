@@ -325,9 +325,12 @@ def item_groups(item_id):
 
 def item_keyboard(item_id):
     # Asosiy (birinchi) guruhdan tashqari har bir fayl uchun tugma - bosilsa alohida keladi.
+    groups = item_groups(item_id)
     extra = [{"text": label or f"Fayl {order}", "callback_data": f"tg:{item_id}:{order}"}
-             for order, label, _ in item_groups(item_id)[1:]]
+             for order, label, _ in groups[1:] if not (label or "").startswith("🗄")]
     rows = [extra[i:i + 2] for i in range(0, len(extra), 2)]
+    if any((label or "").startswith("🗄") for _, label, _ in groups):
+        rows.append([{"text": "📥 Serverga jo'natish (Kutubxonaga)", "callback_data": f"gv:r:{item_id}"}])
     return rows + [
         [{"text": "✏️ Tahrirlash", "callback_data": f"tv:e:{item_id}"}],
         [{"text": "🗑 O'chirish", "callback_data": f"tv:x:{item_id}"}],
@@ -448,8 +451,15 @@ async def show_base(p, chat_id, root_type, folder_id=None):
         f"\n\n<i>Shu papkaga saqlash uchun matn/video/fayl yuboring.</i>",
         None, rows)
 
+    if root_type == "video_base":
+        # Video Baza: darslar tugma bo'lib - bosilsa dars kartasi (barcha videolari va fayllari) chiqadi.
+        if items:
+            import video_group
+            text, keyboard = video_group.lessons_list(parent)
+            await send_message(chat_id, text, keyboard)
+        return
     # Har bir element alohida xabar; media bo'lsa faylning o'zi yuboriladi.
-    icon = "🎬" if root_type == "video_base" else "📄"
+    icon = "📄"
     for i in items:
         await send_item(chat_id, i, icon)
 

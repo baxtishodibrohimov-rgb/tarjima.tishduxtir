@@ -74,11 +74,14 @@ def test_group_browse_and_send(sent):
 
     calls.clear()
     run(video_group.handle_update({"callback_query": {**cb, "data": f"gv:i:{iid}"}}))
+    card = next(b for m, b in calls if m == "sendMessage")
+    labels = [b["text"] for row in card["reply_markup"]["inline_keyboard"] for b in row]
+    assert labels == ["🇺🇿 O'zbekcha video", "📄 SRT", "📥 Serverga jo‘natish (Kutubxonaga)", "⬅️ Papkaga"]
+    calls.clear()
+    run(video_group.handle_update({"callback_query": {**cb, "data": f"gv:g:{iid}:0"}}))
     vids = [b for m, b in calls if m == "sendVideo"]
     assert len(vids) == 1 and vids[0]["chat_id"] == GROUP and vids[0]["video"] == "V1"
     assert "#Implantologiya #5_modul #video" in vids[0]["caption"]
-    extra = [b["text"] for row in vids[0]["reply_markup"]["inline_keyboard"] for b in row]
-    assert extra == ["📄 SRT"]  # arxiv ko'rsatilmaydi
 
 
 def test_other_groups_and_chatter_are_ignored(sent):

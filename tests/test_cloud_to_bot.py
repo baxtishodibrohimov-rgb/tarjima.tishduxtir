@@ -152,11 +152,12 @@ def test_whole_project_goes_to_bot_as_one_item(client, monkeypatch):
         if db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] != "uploading":
             break
         time.sleep(0.05)
-    assert [m for _, _, m in FakeTelegram.sent] == ["sendVideo", "sendVideo", "sendDocument", "sendAudio"]
+    assert [m for _, _, m in FakeTelegram.sent] == ["sendVideo", "sendVideo", "sendDocument", "sendAudio",
+                                                     "sendDocument"]  # oxirgisi - tiklash arxivi
     assert FakeTelegram.sent[1][1] == "Dars — O'zbekcha video.mp4"
     item_id = db.fetchone("SELECT bot_item_id FROM videos WHERE id = ?", (vid,))["bot_item_id"]
     groups = ideaflow_bot.item_groups(item_id)
     assert [g[1] for g in groups] == ["🎬 Asl video", "🇺🇿 O'zbekcha video", "📄 O'zbekcha tarjima (SRT)",
-                                      "🎵 O'zbekcha dublyaj audio"]
+                                      "🎵 O'zbekcha dublyaj audio", "🗄 Tiklash arxivi"]
     buttons = [b["text"] for row in ideaflow_bot.item_keyboard(item_id) for b in row]
     assert buttons[:3] == ["🇺🇿 O'zbekcha video", "📄 O'zbekcha tarjima (SRT)", "🎵 O'zbekcha dublyaj audio"]

@@ -549,12 +549,14 @@ async def upload_from_cloud(cloud_file_id: str = Form(...), folder_id: str = For
     return {"ok": True}
 
 
-def _start_upload(table, record_id, groups, title, folder_id, remove_after, owner):
+def _start_upload(table, record_id, groups, title, folder_id, remove_after, owner, item_id=None, archive=None):
     db.execute(f"UPDATE {table} SET bot_upload_status = 'uploading', bot_upload_error = NULL, "
                f"bot_upload_progress = '', bot_upload_folder_id = ?, bot_upload_title = ? WHERE id = ?",
                (folder_id, title, record_id))
+    if archive is None:  # butun loyiha yoki serverdan o'chirish - tiklash arxivi ham yuboriladi
+        archive = table == "videos" and (remove_after or any(g.get("label") for g in groups))
     asyncio.create_task(_upload_job(record_id, groups, title, folder_id, remove_after,
-                                    owner["id"], target_chat_id(owner), table))
+                                    owner["id"], target_chat_id(owner), table, item_id, archive))
 
 
 SEND_METHODS = {  # fayl turi -> (Bot API metodi, maydon nomi, MIME)
@@ -564,7 +566,8 @@ SEND_METHODS = {  # fayl turi -> (Bot API metodi, maydon nomi, MIME)
 }
 
 
-async def _upload_job(record_id, groups, title, folder_id, remove_from_library, owner_id, chat_id, table="videos"):
+async def _upload_job(record_id, groups, title, folder_id, remove_from_library, owner_id, chat_id, table="videos",
+                      item_id=None, archive=False):
     """groups: [{label, kind, path, order, parts?}] - har bir guruh bitta fayl
     (1.9 GB'dan katta video bir necha qism bo'ladi). Bitta oddiy video uchun
     label=None. table: "videos" (Kutubxona / Video bo'lish) yoki "cloud_files" (Bulut)."""
@@ -643,15 +646,23 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         if folder_id and not db.fetchone("SELECT 1 FROM idea_folders WHERE id = ?", (folder_id,)):
             folder_id = None  # yuklash davomida papka botda o'chirilgan bo'lsa
         now = db.now()
-        item_id = db.new_id()
-        db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
-                   "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, title, now, now))
+        if not (item_id and db.fetchone("SELECT 1 FROM idea_items WHERE id = ?", (item_id,))):
+            item_id = db.new_id()
+            db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
+                       "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, title, now, now))
         for g, file_id, kind, filename, size, msg_id in uploaded:
             db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
-                       "file_size, telegram_file_id, group_label, group_order, created_at, tg_chat_id, tg_message_id, tg_tag) "
-                       "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       "file_size, telegram_file_id, group_label, group_order, created_at, tg_chat_id, tg_message_id, tg_tag, "
+                       "src_path, src_size) VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (db.new_id(), owner_id, item_id, kind, filename, size, file_id, g["label"], g["order"], now,
-                        str(chat_id), msg_id, item_tag))
+                        str(chat_id), msg_id, item_tag, str(Path(g["path"]).resolve()), _size(g["path"])))
+        deleted = None
+        if table == "videos" and (archive or remove_from_library):
+            db.execute("UPDATE videos SET bot_upload_progress = ?, bot_item_id = ? WHERE id = ?",
+                       ("tiklash arxivi", item_id, record_id))
+            v = db.fetchone("SELECT * FROM videos WHERE id = ?", (record_id,))
+            if v and await refresh_archive(v, item_id, owner_id, chat_id, title, folders, item_tag) and remove_from_library:
+                deleted = v
         if table == "videos":
             db.execute("UPDATE videos SET bot_upload_status = 'done', bot_upload_progress = ?, bot_item_id = ? "
                        "WHERE id = ?", (f"{total}/{total}", item_id, record_id))
@@ -659,17 +670,11 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
             db.execute("UPDATE cloud_files SET bot_upload_status = 'done', bot_upload_progress = ? WHERE id = ?",
                        (f"{total}/{total}", record_id))
         log(f"Botdagi Video Bazaga yuklandi ({len(groups)} fayl, {total} xabar): {location}")
-        if remove_from_library:
-            if table == "videos":
-                v = db.fetchone("SELECT * FROM videos WHERE id = ?", (record_id,))
-                sent = {}
-                for g, file_id, *_ in uploaded:
-                    sent.setdefault(str(Path(g["path"]).resolve()), []).append(file_id)
-                if v:
-                    await archive_then_delete(v, sent, item_id, owner_id, chat_id, title, folders, item_tag)
-            else:
-                shutil.rmtree(Path(groups[0]["path"]).parent, ignore_errors=True)
-                db.execute("DELETE FROM cloud_files WHERE id = ?", (record_id,))
+        if table == "videos" and deleted:
+            app.delete_video_completely(deleted)
+        elif remove_from_library and table != "videos":
+            shutil.rmtree(Path(groups[0]["path"]).parent, ignore_errors=True)
+            db.execute("DELETE FROM cloud_files WHERE id = ?", (record_id,))
     except Exception as e:
         traceback.print_exc()
         db.execute(f"UPDATE {table} SET bot_upload_status = 'error', bot_upload_error = ? WHERE id = ?",
@@ -695,7 +700,7 @@ async def _send_document(client, chat_id, path: Path, filename: str, caption: st
     media = msg.get("document") or msg.get("video") or msg.get("audio")
     if not data.get("ok") or not media:
         raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}")
-    return media["file_id"]
+    return media["file_id"], msg.get("message_id")
 
 
 async def archive_project(v: dict, sent: dict, chat_id, title: str, folders: list, item_tag: str) -> list:
@@ -717,37 +722,85 @@ async def archive_project(v: dict, sent: dict, chat_id, title: str, folders: lis
                 ids = []
                 for i, part in enumerate(parts, start=1):
                     name = f"{src.stem}_{i:02d}{src.suffix}" if len(parts) > 1 else src.name
-                    ids.append(await _send_document(client, chat_id, Path(part), name, caption))
-                    attachments.append((project_archive.ARCHIVE_LABEL, "file", name, Path(part).stat().st_size, ids[-1], order))
+                    fid, mid = await _send_document(client, chat_id, Path(part), name, caption)
+                    ids.append(fid)
+                    attachments.append((project_archive.ARCHIVE_LABEL, "file", name, Path(part).stat().st_size, fid, order, mid))
                     order += 1
                 loc[rel] = {"tg": ids}
             paths = await loop.run_in_executor(None, project_archive.write_zips, snap, zips, loc, out)
             for n, path in enumerate(paths, start=1):
                 name = f"{title[:80]} — tiklash arxivi{f' {n}' if len(paths) > 1 else ''}.zip"
-                fid = await _send_document(client, chat_id, path, name, caption)
-                attachments.append((project_archive.ARCHIVE_LABEL, "file", name, path.stat().st_size, fid, 1000 + n))
+                fid, mid = await _send_document(client, chat_id, path, name, caption)
+                attachments.append((project_archive.ARCHIVE_LABEL, "file", name, path.stat().st_size, fid, 1000 + n, mid))
     finally:
         shutil.rmtree(out, ignore_errors=True)
     return attachments
 
 
-async def archive_then_delete(v, sent, item_id, owner_id, chat_id, title, folders, item_tag) -> bool:
-    """Avval arxiv, keyin o'chirish. Arxiv yuborilmasa video Kutubxonada QOLADI."""
-    import app
+def _size(path) -> int:
     try:
-        atts = await archive_project(v, sent, chat_id, title, folders, item_tag)
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def item_sources(item_id: str) -> dict:
+    """{manba fayl: [file_id, ...]} - darsda Telegram'da turgan fayllar (arxivdan tashqari)."""
+    out = {}
+    for a in db.fetchall("SELECT src_path, telegram_file_id FROM idea_attachments WHERE related_type = 'item' "
+                         "AND related_id = ? AND src_path IS NOT NULL AND COALESCE(group_label, '') != ? "
+                         "ORDER BY COALESCE(group_order, 0), rowid", (item_id, project_archive.ARCHIVE_LABEL)):
+        out.setdefault(a["src_path"], []).append(a["telegram_file_id"])
+    return out
+
+
+async def _mark_old(atts, note="♻️ Eski versiya"):
+    """Darsdan chiqarilgan eski postlar guruhda qoladi, tagiga «eski versiya» yoziladi."""
+    if not atts:
+        return
+    async with httpx.AsyncClient(timeout=30) as client:
+        for a in atts:
+            if a["tg_message_id"]:
+                try:
+                    await client.post(_bot_url("editMessageCaption"), data={
+                        "chat_id": a["tg_chat_id"], "message_id": a["tg_message_id"],
+                        "caption": f"{note} — {a['file_name'] or ''}"[:1000]})
+                except Exception as e:
+                    print(f"[bot_section] eski post: {e}", flush=True)
+    for a in atts:
+        db.execute("DELETE FROM idea_attachments WHERE id = ?", (a["id"],))
+
+
+async def refresh_archive(v, item_id, owner_id, chat_id, title, folders, item_tag) -> bool:
+    """Darsning tiklash arxivini (yangi) yuboradi, eskisini darsdan chiqaradi. Muvaffaqiyatli bo'lsa True."""
+    old = db.fetchall("SELECT * FROM idea_attachments WHERE related_type = 'item' AND related_id = ? AND group_label = ?",
+                      (item_id, project_archive.ARCHIVE_LABEL))
+    try:
+        atts = await archive_project(v, item_sources(item_id), chat_id, title, folders, item_tag)
     except Exception as e:
         traceback.print_exc()
         db.execute("UPDATE videos SET bot_upload_error = ? WHERE id = ?",
                    (f"Tiklash arxivi yuborilmadi, video Kutubxonada qoldirildi: {e}"[:500], v["id"]))
         db.log_line(v["id"], f"Tiklash arxivi yuborilmadi - Kutubxonadan o'chirilmadi: {e}")
         return False
+    await _mark_old(old, "♻️ Eski arxiv (yangisi pastda)")
     now = db.now()
-    for label, kind, name, size, fid, order in atts:
+    for label, kind, name, size, fid, order, mid in atts:
         db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
-                   "file_size, telegram_file_id, group_label, group_order, created_at) "
-                   "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (db.new_id(), owner_id, item_id, kind, name, size, fid, label, order, now))
+                   "file_size, telegram_file_id, group_label, group_order, created_at, tg_chat_id, tg_message_id) "
+                   "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (db.new_id(), owner_id, item_id, kind, name, size, fid, label, order, now, str(chat_id), mid))
+    return True
+
+
+async def archive_then_delete(v, sent, item_id, owner_id, chat_id, title, folders, item_tag) -> bool:
+    """Albom uchun: avval arxiv, keyin o'chirish. Arxiv yuborilmasa video Kutubxonada QOLADI."""
+    import app
+    for path, ids in sent.items():  # albom manba fayllarini darsga bog'laymiz
+        db.execute("UPDATE idea_attachments SET src_path = ?, src_size = ? WHERE related_id = ? AND src_path IS NULL",
+                   (path, _size(path), item_id))
+    if not await refresh_archive(v, item_id, owner_id, chat_id, title, folders, item_tag):
+        return False
     app.delete_video_completely(v)
     return True
 
@@ -781,17 +834,40 @@ async def restore_item(item_id: str):
     """Video Bazadagi darsni tiklash arxividan Kutubxonaga avvalgi holatida qaytaradi."""
     owner = _owner()
     _item(owner, item_id)
-    if not _archive_atts(item_id):
-        raise HTTPException(400, "Bu darsda tiklash arxivi yo'q (u arxiv funksiyasidan oldin yuklangan yoki "
-                                 "Kutubxonadan o'chirilmagan).")
-    if (RESTORE_STATE.get(item_id) or {}).get("status") == "running":
-        raise HTTPException(409, "Bu dars hozir tiklanmoqda.")
-    RESTORE_STATE[item_id] = {"status": "running", "message": "Arxiv Telegram'dan olinmoqda..."}
-    asyncio.create_task(_restore_job(item_id, owner["id"]))
+    error = start_restore(item_id, owner["id"])
+    if error:
+        raise HTTPException(409 if "hozir" in error else 400, error)
     return {"ok": True}
 
 
-async def _restore_job(item_id: str, owner_id: str):
+def start_restore(item_id: str, owner_id: str, notify_chat=None):
+    """Tiklashni boshlaydi (sayt va botdagi «Serverga jo'natish»). Xato matni yoki None."""
+    if not _archive_atts(item_id):
+        return ("Bu darsda tiklash arxivi yo'q (u arxiv funksiyasidan oldin yuklangan yoki faqat bitta video "
+                "yuborilgan).")
+    if (RESTORE_STATE.get(item_id) or {}).get("status") == "running":
+        return "Bu dars hozir serverga jo'natilmoqda."
+    RESTORE_STATE[item_id] = {"status": "running", "message": "Arxiv Telegram'dan olinmoqda..."}
+    asyncio.create_task(_restore_job(item_id, owner_id, notify_chat))
+    return None
+
+
+async def _restore_job(item_id: str, owner_id: str, notify_chat=None):
+    try:
+        await _restore_core(item_id, owner_id)
+    finally:
+        if notify_chat is not None:
+            st = RESTORE_STATE.get(item_id) or {}
+            item = db.fetchone("SELECT title FROM idea_items WHERE id = ?", (item_id,)) or {}
+            text = (f"✅ «{item.get('title', '')}» serverga qaytdi - Kutubxonada avvalgi holatida turibdi."
+                    if st.get("status") == "done" else f"❌ «{item.get('title', '')}» serverga jo'natilmadi: {st.get('message')}")
+            try:
+                await ideaflow_bot.send_message(notify_chat, ideaflow_bot.escape_html(text))
+            except Exception as e:
+                print(f"[bot_section] restore notify: {e}", flush=True)
+
+
+async def _restore_core(item_id: str, owner_id: str):
     loop = asyncio.get_event_loop()
     work = SPLIT_DIR / f"restore_{item_id}"
     shutil.rmtree(work, ignore_errors=True)
@@ -1086,7 +1162,16 @@ async def sync_library_video(video_id: str):
         if item["folder_id"] != target:
             db.execute("UPDATE idea_items SET folder_id = ?, updated_at = ? WHERE id = ?", (target, db.now(), item["id"]))
             db.log_line(video_id, "Video Bazadagi papkasi Kutubxonaga moslandi: " + ideaflow_bot.folder_path(owner["id"], target))
-        await retag_item(item["id"])
+            await retag_item(item["id"])
+        if v["bot_upload_status"] == "uploading" or not auto_enabled():
+            return
+        # Keyin tayyor bo'lgan yoki qayta yig'ilgan variantlar (subtitrli, ikkinchi ovoz, ...) darsga qo'shiladi.
+        new_groups = changed_groups(v, item["id"])
+        if new_groups:
+            db.log_line(video_id, "Video Bazadagi darsga yangi/yangilangan fayllar yuborilmoqda: "
+                        + ", ".join(g["label"] or "video" for g in new_groups))
+            _start_upload("videos", video_id, new_groups, Path(v["original_name"] or "video").stem[:200],
+                          item["folder_id"], False, owner, item_id=item["id"], archive=True)
         return
     if item or not auto_enabled() or not video_base_channel() or not v["folder_id"]:
         return
@@ -1099,6 +1184,34 @@ async def sync_library_video(video_id: str):
     db.execute("UPDATE videos SET bot_auto = 1 WHERE id = ?", (video_id,))
     db.log_line(video_id, "Learning tayyor va video papkada - Video Baza guruhiga avtomatik yuborilmoqda.")
     _start_upload("videos", video_id, groups, Path(v["original_name"] or "video").stem[:200], target, False, owner)
+
+
+def changed_groups(v: dict, item_id: str) -> list:
+    """Loyihaning darsda hali yo'q yoki keyin o'zgargan (hajmi boshqa) fayllari. O'zgarganlarining eski postlari
+    «eski versiya» deb belgilanadi."""
+    atts = db.fetchall("SELECT * FROM idea_attachments WHERE related_type = 'item' AND related_id = ? "
+                       "AND COALESCE(group_label, '') != ?", (item_id, project_archive.ARCHIVE_LABEL))
+    by_src = {}
+    for a in atts:
+        if a["src_path"]:
+            by_src.setdefault(a["src_path"], []).append(a)
+    next_order = max([a["group_order"] or 0 for a in atts if (a["group_order"] or 0) < 900] or [-1]) + 1
+    out, stale = [], []
+    for g in project_files(v):
+        src = str(Path(g["path"]).resolve())
+        have = by_src.get(src)
+        if have and all((a["src_size"] or 0) == _size(src) for a in have):
+            continue
+        if have:
+            stale += have
+            g["order"] = have[0]["group_order"] or 0
+        else:
+            g["order"] = next_order
+            next_order += 1
+        out.append(g)
+    if stale:
+        _spawn(_mark_old(stale))
+    return out
 
 
 def sync_library_videos(video_ids):

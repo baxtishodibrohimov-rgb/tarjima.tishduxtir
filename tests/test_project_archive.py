@@ -175,3 +175,40 @@ def test_plan_splits_big_and_uploaded_files(tmp_path):
     zips, big, loc = project_archive.plan(snap, uploaded)
     assert big == ["videos/x/asl.mp4"] and zips == [["results/x/a.srt"]]
     assert loc["results/x/f.mp4"] == {"tg": ["F1"]} and loc["results/x/a.srt"] == {"zip": 1}
+
+
+def test_bot_button_sends_lesson_back_to_server(client, monkeypatch):
+    import asyncio
+    import ideaflow_bot
+    import video_group
+    vid, job, top, sub = _make_project(client)
+    db.execute("UPDATE videos SET original_name = 'Bot qaytarish.mp4' WHERE id = ?", (vid,))
+    client.post("/api/bot/upload", data={"video_id": vid, "variant": "project", "remove_from_library": "true"})
+    assert _wait(lambda: not db.fetchone("SELECT 1 FROM videos WHERE id = ?", (vid,)))
+    item = next(i for i in client.get("/api/bot/tree").json()["items"] if i["title"] == "Bot qaytarish")
+    sent = []
+
+    async def fake_tg(method, body=None):
+        sent.append((method, body or {}))
+        return {"message_id": 1}
+    monkeypatch.setattr(ideaflow_bot, "tg", fake_tg)
+    owner = ideaflow_bot.owner_profile()
+    chat = {"id": owner["telegram_chat_id"], "type": "private"}
+    frm = {"id": owner["telegram_user_id"]}
+
+    async def go():
+        await video_group.handle_update({"callback_query": {"id": "c", "from": frm, "data": f"gv:i:{item['id']}",
+                                                            "message": {"message_id": 5, "chat": chat}}})
+        card = [b for m, b in sent if m == "sendMessage"][-1]
+        assert any(b["callback_data"] == f"gv:r:{item['id']}" for row in card["reply_markup"]["inline_keyboard"] for b in row)
+        await video_group.handle_update({"callback_query": {"id": "c", "from": frm, "data": f"gv:r:{item['id']}",
+                                                            "message": {"message_id": 5, "chat": chat}}})
+        for _ in range(200):
+            if (bot_section.RESTORE_STATE.get(item["id"]) or {}).get("status") in ("done", "error"):
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
+    asyncio.run(go())
+    assert bot_section.RESTORE_STATE[item["id"]]["status"] == "done", bot_section.RESTORE_STATE[item["id"]]
+    assert db.fetchone("SELECT status FROM videos WHERE id = ?", (vid,))["status"] == "completed"
+    assert any("serverga qaytdi" in b.get("text", "") for m, b in sent if m == "sendMessage")

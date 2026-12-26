@@ -85,7 +85,7 @@ def folder_view(folder_id=None, page=0):
     path = bot.folder_path(owner["id"], folder_id) if folder_id else ""
     counts = " · ".join(x for x in (f"{len(folders)} papka" if folders else "", f"{len(items)} dars" if items else "") if x)
     text = (f"<b>🎬 Video Baza</b>\n📍 {escape_html('Video Baza' + (' / ' + path if path else ''))}\n"
-            f"{counts or '<i>Bo‘sh</i>'}\n\n<i>Papkani yoki darsni tanlang — dars shu guruhga chiqariladi.</i>")
+            f"{counts or '<i>Bo‘sh</i>'}\n\n<i>Papkani yoki darsni tanlang — darsning barcha videolari va fayllari tugma bo‘lib chiqadi.</i>")
     return text, keyboard
 
 
@@ -119,6 +119,57 @@ async def send_group_item(chat_id, item_id, order=None):
                              _caption(item, label, kind, n, len(parts)), keyboard if n == len(parts) else None)
 
 
+def _owner_item(item_id):
+    owner = bot.owner_profile()
+    return db.fetchone("SELECT * FROM idea_items WHERE id = ? AND user_id = ? AND root_type = ?",
+                       (item_id, (owner or {}).get("id"), ROOT)), owner
+
+
+def lessons_list(folder_id):
+    """Botning shaxsiy chati uchun: papkadagi darslar tugma bo'lib."""
+    owner = bot.owner_profile()
+    cond = "AND folder_id = ?" if folder_id else "AND folder_id IS NULL"
+    params = ((owner or {}).get("id"), ROOT) + ((folder_id,) if folder_id else ())
+    items = db.fetchall(f"SELECT id, title FROM idea_items WHERE user_id = ? AND root_type = ? {cond} "
+                        f"ORDER BY title COLLATE NOCASE, created_at LIMIT 90", params)
+    keyboard = [[{"text": f"🎬 {i['title']}"[:60], "callback_data": f"gv:i:{i['id']}"}] for i in items]
+    return f"🎬 <b>Darslar</b> ({len(items)}) — darsni tanlang:", keyboard
+
+
+def lesson_card(item_id):
+    """Dars kartasi: barcha videolari, fayllari tugma bo'lib, eng pastida «Serverga jo'natish»."""
+    item, owner = _owner_item(item_id)
+    if not item:
+        return "❌ Bu dars topilmadi (o‘chirilgan bo‘lishi mumkin).", None
+    groups = bot.item_groups(item_id)
+    visible = [g for g in groups if not (g[1] or "").startswith(ARCHIVE_PREFIX)]
+    videos = [g for g in visible if g[2] and g[2][0]["file_kind"] == "video"]
+    files = [g for g in visible if g not in videos]
+    has_archive = len(visible) != len(groups)
+
+    def btn(g, icon):
+        o, label, parts = g
+        extra = f" ({len(parts)} qism)" if len(parts) > 1 else ""
+        return [{"text": f"{label or icon + ' Video'}{extra}"[:60], "callback_data": f"gv:g:{item_id}:{o}"}]
+    keyboard = [btn(g, "🎬") for g in videos]
+    if files:
+        keyboard += [btn(g, "📄") for g in files]
+    if has_archive:
+        keyboard.append([{"text": "📥 Serverga jo‘natish (Kutubxonaga)", "callback_data": f"gv:r:{item_id}"}])
+    keyboard.append([{"text": "⬅️ Papkaga", "callback_data": f"gv:f:{item['folder_id'] or 'root'}"}])
+    path = bot.folder_path(owner["id"], item["folder_id"]) if item["folder_id"] else ""
+    text = (f"🎬 <b>{escape_html(item['title'])}</b>\n📍 {escape_html('Video Baza' + (' / ' + path if path else ''))}\n"
+            f"🎞 {len(videos)} video · 📄 {len(files)} fayl\n\n<i>Kerakli video yoki faylni bosing.</i>"
+            + ("\n<i>«Serverga jo‘natish» — dars Kutubxonaga avvalgi holatida qaytadi.</i>" if has_archive else ""))
+    return text, keyboard
+
+
+def _allowed(cb, chat) -> bool:
+    if is_video_group(chat.get("id")):
+        return True
+    return chat.get("type") == "private" and bool(bot.resolve_profile(cb.get("from"), chat.get("id")))
+
+
 async def handle_update(update) -> bool:
     """Video Baza guruhiga tegishli yangilanish bo'lsa - shu yerda ishlanadi (True)."""
     cb = update.get("callback_query")
@@ -127,9 +178,10 @@ async def handle_update(update) -> bool:
         if not data.startswith("gv:"):
             return False
         message = cb.get("message") or {}
-        chat_id = (message.get("chat") or {}).get("id")
-        if not is_video_group(chat_id):
-            bot._spawn(bot.answer_callback(cb["id"], "Bu guruh Video Baza sifatida ulanmagan"))
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        if not _allowed(cb, chat):
+            bot._spawn(bot.answer_callback(cb["id"], "Ruxsat yo'q yoki guruh Video Baza sifatida ulanmagan"))
             return True
         bot._spawn(bot.answer_callback(cb["id"]))
         parts = data.split(":")
@@ -140,7 +192,17 @@ async def handle_update(update) -> bool:
             text, keyboard = folder_view(folder, page)
             await bot.edit_message_text(chat_id, message.get("message_id"), text, keyboard)
         elif action == "i" and len(parts) > 2:
-            await send_group_item(chat_id, parts[2])
+            text, keyboard = lesson_card(parts[2])
+            await bot.send_message(chat_id, text, keyboard)
+        elif action == "r" and len(parts) > 2:
+            import bot_section
+            item, owner = _owner_item(parts[2])
+            if not item:
+                await bot.send_message(chat_id, "❌ Bu dars topilmadi.")
+            else:
+                error = bot_section.start_restore(item["id"], owner["id"], notify_chat=chat_id)
+                await bot.send_message(chat_id, escape_html(f"❌ {error}") if error else
+                                       f"⏳ «{escape_html(item['title'])}» serverga jo‘natilmoqda — tayyor bo‘lgach shu yerda aytaman.")
         elif action == "g" and len(parts) > 3:
             await send_group_item(chat_id, parts[2], parts[3])
         elif action == "a" and len(parts) > 2:

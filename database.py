@@ -740,6 +740,9 @@ _IDEA_ATTACHMENT_NEW_COLUMNS = {
     "tg_chat_id": "TEXT",
     "tg_message_id": "INTEGER",
     "tg_tag": "TEXT",
+    # Kutubxonadagi manba fayl va hajmi - keyin o'zgargan/yangi variantlarni aniqlash uchun.
+    "src_path": "TEXT",
+    "src_size": "INTEGER",
 }
 
 

@@ -288,3 +288,46 @@ def test_auto_send_when_learning_ready_and_in_folder_then_follow_folder(client, 
     edits = [d for m, d in FakeTG.calls if m == "editMessageCaption"]
     assert edits and all("#Avto_Ortodontiya" in d["caption"] and "Avto_Implant" not in d["caption"] for d in edits)
     assert str(edits[0]["chat_id"]) == str(CHANNEL_ID) and edits[0]["message_id"]
+
+
+def test_auto_item_gets_later_variants_and_new_archive(client, tmp_path):
+    import asyncio
+    client.post("/api/bot/channel", data={"chat": "-1001234567890"})
+    owner = db.fetchone("SELECT id FROM users WHERE username = 'admin'")["id"]
+    vid = _final_video(tmp_path, "Keyin variant.mp4")
+    exp = tmp_path / "le.mp4"
+    exp.write_bytes(b"\0" * 2000)
+    db.execute("INSERT INTO learning_tracks (id, video_id, export_status, export_video_path) VALUES (?, ?, 'ready', ?)",
+               (db.new_id(), vid, str(exp)))
+    import project_archive
+    folder = project_archive.library_folder(owner, ["Keyin papka"])
+    client.post(f"/api/videos/{vid}/folder", data={"folder_id": folder})
+
+    def wait_done():
+        for _ in range(200):
+            if db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] in ("done", "error"):
+                return
+            time.sleep(0.05)
+    wait_done()
+    item_id = db.fetchone("SELECT bot_item_id FROM videos WHERE id = ?", (vid,))["bot_item_id"]
+    labels = lambda: [g[1] for g in ideaflow_bot.item_groups(item_id)]
+    assert "🗄 Tiklash arxivi" in labels()
+    old_archive = db.fetchone("SELECT tg_message_id FROM idea_attachments WHERE related_id = ? AND group_label = ?",
+                              (item_id, "🗄 Tiklash arxivi"))["tg_message_id"]
+    sub = tmp_path / "sub.mp4"
+    sub.write_bytes(b"\1" * 2500)
+    db.execute("UPDATE videos SET subtitled_video_path = ?, subtitled_video_status = 'ready' WHERE id = ?", (str(sub), vid))
+    FakeTG.calls = []
+    client.post(f"/api/videos/{vid}/folder", data={"folder_id": folder})  # sinxron ilova loop'ida
+    time.sleep(0.2)
+    wait_done()
+    assert "🇺🇿 O'zbekcha video, subtitrli" in labels()
+    assert labels().count("🗄 Tiklash arxivi") == 1
+    new_archive = db.fetchone("SELECT tg_message_id FROM idea_attachments WHERE related_id = ? AND group_label = ?",
+                              (item_id, "🗄 Tiklash arxivi"))["tg_message_id"]
+    assert new_archive != old_archive
+    assert any(m == "editMessageCaption" and "Eski arxiv" in d["caption"] for m, d in FakeTG.calls)
+    # o'zgarishsiz qayta sinxron - hech narsa yuborilmaydi
+    FakeTG.calls = []
+    asyncio.run(bot_section.sync_library_video(vid))
+    assert not [m for m, _ in FakeTG.calls if m.startswith("send")]
