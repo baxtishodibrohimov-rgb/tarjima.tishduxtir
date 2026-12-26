@@ -715,6 +715,22 @@ async def t_vb_albom(ctx: Ctx, a: dict):
         "remove_from_library": str(bool(a.get("kutubxonadan_ochirish"))).lower()})
 
 
+@tool("video_bazadan_qaytarish", "Video Bazadagi darsni (Kutubxonadan o'chirilgan) tiklash arxividan Kutubxonaga "
+      "avvalgi holatida qaytaradi: videolar, matn, tarjima, TTS segmentlari, o'sha papkada. Serverda joy egallaydi. "
+      "element_id - Video Baza elementi (holatini video_baza_papkalari emas, shu asbobni holat=true bilan tekshiring).", {
+          "element_id": {"type": "string"}, "holat": {"type": "boolean", "description": "true - faqat tiklash holatini ko'rsatish."}},
+      ["element_id"])
+async def t_vb_restore(ctx: Ctx, a: dict):
+    item_id = _req(a, "element_id")
+    if not a.get("holat"):
+        await ctx.call("POST", f"/api/bot/items/{item_id}/restore")
+    tree = await ctx.call("GET", "/api/bot/tree")
+    it = next((i for i in tree.get("items") or [] if i["id"] == item_id), None)
+    if not it:
+        raise ToolError("Video Baza elementi topilmadi.")
+    return {"nomi": it["title"], "arxiv_bor": it.get("has_archive"), "tiklash": it.get("restore")}
+
+
 @tool("botga_yuborish", "Tayyor videoni Telegram botga yuboradi (faqat super-admin). FAQAT foydalanuvchi shu chatda aniq "
       "«ha, yubor» desa chaqiring va tasdiqlandi=true bering.", {
           **VID, "trek": {"type": "string", "description": "Bo'sh - asosiy; 'openai'/'aisha'/'learning'."},

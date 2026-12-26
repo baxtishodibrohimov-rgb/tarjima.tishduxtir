@@ -23,6 +23,7 @@ from starlette.background import BackgroundTask
 
 import database as db
 import ideaflow_bot
+import project_archive
 import transcription
 from storage import IDEA_BOT_TOKEN, LOCAL_BOT_API_URL, SPLIT_DIR
 
@@ -310,8 +311,13 @@ def bot_tree():
         parts.setdefault(a["related_id"], []).append(
             {"file_kind": a["file_kind"], "file_name": a["file_name"], "file_size": a["file_size"],
              "group_label": a["group_label"], "group_order": a["group_order"]})
+    archived = {r["related_id"] for r in db.fetchall(
+        "SELECT DISTINCT related_id FROM idea_attachments WHERE related_type = 'item' AND group_label = ?",
+        (project_archive.ARCHIVE_LABEL,))}
     for it in items:
         it["parts"] = parts.get(it["id"], [])
+        it["has_archive"] = it["id"] in archived
+        it["restore"] = RESTORE_STATE.get(it["id"])
     return {"linked": True, "folders": folders, "items": items, "uploads": uploads,
             "bot_username": db.get_setting(ideaflow_bot.BOT_USERNAME_KEY, "") or ""}
 
@@ -635,8 +641,11 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         if remove_from_library:
             if table == "videos":
                 v = db.fetchone("SELECT * FROM videos WHERE id = ?", (record_id,))
+                sent = {}
+                for g, file_id, *_ in uploaded:
+                    sent.setdefault(str(Path(g["path"]).resolve()), []).append(file_id)
                 if v:
-                    app.delete_video_completely(v)
+                    await archive_then_delete(v, sent, item_id, owner_id, chat_id, title, folders, item_tag)
             else:
                 shutil.rmtree(Path(groups[0]["path"]).parent, ignore_errors=True)
                 db.execute("DELETE FROM cloud_files WHERE id = ?", (record_id,))
@@ -647,6 +656,167 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         log(f"Botga yuklashda xato: {e}")
     finally:
         shutil.rmtree(split_root, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ tiklash arxivi (Kutubxonaga qaytarish)
+RESTORE_STATE = {}  # item_id -> {"status": running|done|error, "message": ..., "video_id": ...}
+
+
+async def _send_document(client, chat_id, path: Path, filename: str, caption: str) -> str:
+    with open(path, "rb") as fh:
+        resp = await client.post(_bot_url("sendDocument"), data={"chat_id": chat_id, "caption": caption},
+                                 files={"document": (filename, fh, "application/octet-stream")})
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    msg = data.get("result") or {}
+    media = msg.get("document") or msg.get("video") or msg.get("audio")
+    if not data.get("ok") or not media:
+        raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}")
+    return media["file_id"]
+
+
+async def archive_project(v: dict, sent: dict, chat_id, title: str, folders: list, item_tag: str) -> list:
+    """Loyiha arxivini Telegram'ga yuboradi. Qaytaradi: [(label, kind, filename, size, file_id, order)]."""
+    loop = asyncio.get_event_loop()
+    snap = await loop.run_in_executor(None, project_archive.snapshot, v["id"])
+    zips, big, loc = project_archive.plan(snap, sent)
+    out = SPLIT_DIR / f"archive_{v['id']}"
+    shutil.rmtree(out, ignore_errors=True)
+    caption = post_caption(title, project_archive.ARCHIVE_LABEL, folders, "file", item_tag) + " #arxiv"
+    attachments, order = [], 900
+    try:
+        async with httpx.AsyncClient(timeout=UPLOAD_TIMEOUT) as client:
+            for rel in big:  # yuborilmagan katta fayllar (masalan asl video)
+                src = project_archive.STORAGE_DIR / rel
+                parts = [src]
+                if src.stat().st_size > transcription.TELEGRAM_MAX_PART_BYTES:
+                    parts = await loop.run_in_executor(None, transcription.split_video_by_size, src, out / "parts" / rel)
+                ids = []
+                for i, part in enumerate(parts, start=1):
+                    name = f"{src.stem}_{i:02d}{src.suffix}" if len(parts) > 1 else src.name
+                    ids.append(await _send_document(client, chat_id, Path(part), name, caption))
+                    attachments.append((project_archive.ARCHIVE_LABEL, "file", name, Path(part).stat().st_size, ids[-1], order))
+                    order += 1
+                loc[rel] = {"tg": ids}
+            paths = await loop.run_in_executor(None, project_archive.write_zips, snap, zips, loc, out)
+            for n, path in enumerate(paths, start=1):
+                name = f"{title[:80]} — tiklash arxivi{f' {n}' if len(paths) > 1 else ''}.zip"
+                fid = await _send_document(client, chat_id, path, name, caption)
+                attachments.append((project_archive.ARCHIVE_LABEL, "file", name, path.stat().st_size, fid, 1000 + n))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    return attachments
+
+
+async def archive_then_delete(v, sent, item_id, owner_id, chat_id, title, folders, item_tag) -> bool:
+    """Avval arxiv, keyin o'chirish. Arxiv yuborilmasa video Kutubxonada QOLADI."""
+    import app
+    try:
+        atts = await archive_project(v, sent, chat_id, title, folders, item_tag)
+    except Exception as e:
+        traceback.print_exc()
+        db.execute("UPDATE videos SET bot_upload_error = ? WHERE id = ?",
+                   (f"Tiklash arxivi yuborilmadi, video Kutubxonada qoldirildi: {e}"[:500], v["id"]))
+        db.log_line(v["id"], f"Tiklash arxivi yuborilmadi - Kutubxonadan o'chirilmadi: {e}")
+        return False
+    now = db.now()
+    for label, kind, name, size, fid, order in atts:
+        db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
+                   "file_size, telegram_file_id, group_label, group_order, created_at) "
+                   "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (db.new_id(), owner_id, item_id, kind, name, size, fid, label, order, now))
+    app.delete_video_completely(v)
+    return True
+
+
+async def _download(client, file_id: str, dest: Path):
+    resp = await client.post(_bot_url("getFile"), data={"file_id": file_id})
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegram'dan faylni olib bo'lmadi: {data.get('description') or resp.text[:200]}")
+    file_path = data["result"]["file_path"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    source = Path(file_path)
+    if source.is_absolute() and source.is_file() and os.access(source, os.R_OK):
+        await asyncio.get_event_loop().run_in_executor(None, shutil.copyfile, source, dest)
+        return
+    async with client.stream("GET", f"{LOCAL_BOT_API_URL.rstrip('/')}/file/bot{IDEA_BOT_TOKEN}/{file_path}") as r:
+        if r.status_code >= 400:
+            raise RuntimeError(f"Telegram'dan faylni olib bo'lmadi (HTTP {r.status_code}).")
+        with open(dest, "wb") as fh:
+            async for chunk in r.aiter_bytes(4 * 1024 * 1024):
+                fh.write(chunk)
+
+
+def _archive_atts(item_id: str) -> list:
+    return db.fetchall("SELECT * FROM idea_attachments WHERE related_type = 'item' AND related_id = ? "
+                       "AND group_label = ? AND file_name LIKE '%.zip' ORDER BY group_order", (item_id, project_archive.ARCHIVE_LABEL))
+
+
+@router.post("/items/{item_id}/restore")
+async def restore_item(item_id: str):
+    """Video Bazadagi darsni tiklash arxividan Kutubxonaga avvalgi holatida qaytaradi."""
+    owner = _owner()
+    _item(owner, item_id)
+    if not _archive_atts(item_id):
+        raise HTTPException(400, "Bu darsda tiklash arxivi yo'q (u arxiv funksiyasidan oldin yuklangan yoki "
+                                 "Kutubxonadan o'chirilmagan).")
+    if (RESTORE_STATE.get(item_id) or {}).get("status") == "running":
+        raise HTTPException(409, "Bu dars hozir tiklanmoqda.")
+    RESTORE_STATE[item_id] = {"status": "running", "message": "Arxiv Telegram'dan olinmoqda..."}
+    asyncio.create_task(_restore_job(item_id, owner["id"]))
+    return {"ok": True}
+
+
+async def _restore_job(item_id: str, owner_id: str):
+    loop = asyncio.get_event_loop()
+    work = SPLIT_DIR / f"restore_{item_id}"
+    shutil.rmtree(work, ignore_errors=True)
+    written, state = [], RESTORE_STATE[item_id]
+    try:
+        zips = _archive_atts(item_id)
+        async with httpx.AsyncClient(timeout=GET_FILE_TIMEOUT) as client:
+            first = work / "arxiv_1.zip"
+            await _download(client, zips[0]["telegram_file_id"], first)
+            m = await loop.run_in_executor(None, project_archive.read_manifest, first)
+            vid = m["video_id"]
+            state["video_id"] = vid
+            if db.fetchone("SELECT 1 FROM videos WHERE id = ?", (vid,)):
+                raise RuntimeError("Bu dars Kutubxonada allaqachon bor.")
+            need = project_archive.restore_size(m)
+            if project_archive.disk_free() < need * 2 + 1024 ** 3:
+                raise RuntimeError(f"Serverda joy yetmaydi: kerak ~{need * 2 / 1024 ** 3:.1f} GB.")
+            if len(zips) < m.get("zip_count", 1):
+                raise RuntimeError("Arxivning hamma qismlari Video Bazada topilmadi.")
+            paths = [first]
+            for n, att in enumerate(zips[1:m.get("zip_count", 1)], start=2):
+                state["message"] = f"Arxiv {n}-qismi olinmoqda..."
+                paths.append(work / f"arxiv_{n}.zip")
+                await _download(client, att["telegram_file_id"], paths[-1])
+            for p in paths:
+                await loop.run_in_executor(None, project_archive.extract_zip, p, written)
+            tg = [(rel, info["tg"]) for rel, info in m["files"].items() if "tg" in info]
+            for k, (rel, ids) in enumerate(tg, start=1):
+                state["message"] = f"Fayllar Telegram'dan olinmoqda ({k}/{len(tg)})..."
+                target = project_archive.target_path(rel)
+                parts = []
+                for i, fid in enumerate(ids, start=1):
+                    parts.append(work / "parts" / f"{k}_{i:03d}{target.suffix}")
+                    await _download(client, fid, parts[-1])
+                await loop.run_in_executor(None, project_archive.join_parts, parts, target)
+                written.append(target)
+        state["message"] = "Yozuvlar tiklanmoqda..."
+        project_archive.insert_rows(m, owner_id, item_id)
+        db.log_line(vid, "Video Bazadagi tiklash arxividan Kutubxonaga qaytarildi.")
+        state.update(status="done", message="Kutubxonaga qaytarildi.")
+    except Exception as e:
+        traceback.print_exc()
+        project_archive.remove_written(written)
+        state.update(status="error", message=str(e)[:400])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ albom (bir nechta video - bitta xabar)
@@ -760,8 +930,9 @@ async def _album_job(videos, folder_id, remove_from_library, owner_id, chat_id):
             folder_id = None
         now = db.now()
         location = "🎬 Video Baza / " + ideaflow_bot.folder_path(owner_id, folder_id)
+        item_ids = {}
         for v in videos:
-            item_id = db.new_id()
+            item_id = item_ids[v["id"]] = db.new_id()
             db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
                        "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, v["title"], now, now))
             for file_id, kind, name, size in results[v["id"]]:
@@ -777,7 +948,8 @@ async def _album_job(videos, folder_id, remove_from_library, owner_id, chat_id):
             for v in videos:
                 row = db.fetchone("SELECT * FROM videos WHERE id = ?", (v["id"],))
                 if row:
-                    app.delete_video_completely(row)
+                    sent = {str(Path(v["path"]).resolve()): [r[0] for r in results[v["id"]]]}
+                    await archive_then_delete(row, sent, item_ids[v["id"]], owner_id, chat_id, v["title"], folders, tags[v["id"]])
     except Exception as e:
         traceback.print_exc()
         for v in videos:

@@ -2492,8 +2492,9 @@ function renderBotPage() {
         </div>
         <p class="vmeta">${meta}</p>
         <div class="card-foot">
-          <span class="status-pill ok">✓ Botda</span>
+          ${botRestorePill(i)}
           <span style="display:flex; gap:6px;" onclick="event.stopPropagation()">
+            ${i.has_archive && !(i.restore && i.restore.status === 'running') ? `<button class="rename-video-btn" onclick="restoreBotItem('${i.id}')" title="Kutubxonaga qaytarish (barcha ma'lumotlari bilan)" aria-label="Kutubxonaga qaytarish">↩</button>` : ''}
             ${botLink ? `<a class="rename-video-btn" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;" href="${botLink}" target="_blank" rel="noopener" title="Botda ochish" aria-label="Botda ochish">📲</a>` : ''}
             <button class="rename-video-btn" onclick="deleteBotItem('${i.id}')" title="O'chirish" aria-label="O'chirish">🗑</button>
           </span>
@@ -2649,9 +2650,35 @@ async function submitBotMove() {
 
 // Element fayllari guruhlab: loyihada asl video, o'zbekcha video, SRT, audio...
 // part - elementning barcha fayllari orasidagi tartib raqami (stream?part=N).
+function botRestorePill(i) {
+  const r = i.restore;
+  if (!r) return `<span class="status-pill ok">✓ Botda${i.has_archive ? ' · 🗄 arxiv' : ''}</span>`;
+  if (r.status === 'running') return `<span class="status-pill run">⏳ ${escapeHtml(r.message || 'Tiklanmoqda...')}</span>`;
+  if (r.status === 'done') return `<span class="status-pill ok">✓ Kutubxonaga qaytarildi</span>`;
+  return `<span class="status-pill err">✗ Tiklashda xato: ${escapeHtml(r.message || '')}</span>`;
+}
+
+let botRestoreTimer = null;
+async function restoreBotItem(itemId) {
+  const item = (botTree.items || []).find(i => i.id === itemId);
+  if (!confirm(`«${item ? item.title : ''}» Kutubxonaga avvalgi holatida (videolar, matn, tarjima, audio, o‘sha papkada) qaytarilsinmi?\nVideolar Telegram’dan yuklab olinadi va serverda joy egallaydi. Video Bazadagi nusxa o‘chmaydi.`)) return;
+  try {
+    await apiFetch(`/api/bot/items/${itemId}/restore`, { method: 'POST' });
+    pollBotRestore();
+  } catch (e) { alert('Xato: ' + e.message); }
+}
+async function pollBotRestore() {
+  clearTimeout(botRestoreTimer);
+  await loadBotTree();
+  if ((botTree && botTree.items || []).some(i => i.restore && i.restore.status === 'running')) {
+    botRestoreTimer = setTimeout(pollBotRestore, 4000);
+  }
+}
+
 function botItemGroups(item) {
   const groups = [];
   item.parts.forEach((p, idx) => {
+    if ((p.group_label || '').startsWith('🗄')) return;  // tiklash arxivi - pleerda ko'rsatilmaydi
     const order = p.group_order || 0;
     let g = groups.find(x => x.order === order);
     if (!g) { g = { order, label: p.group_label, kind: p.file_kind, parts: [] }; groups.push(g); }
