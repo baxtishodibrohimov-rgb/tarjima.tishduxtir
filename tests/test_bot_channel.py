@@ -153,3 +153,36 @@ def test_clear_channel(client):
     client.post("/api/bot/channel", data={"chat": "-1001234567890"})
     assert client.delete("/api/bot/channel").json()["channel"] is None
     assert bot_section.video_base_channel() is None
+
+
+def test_hashtag_rules():
+    h = bot_section.hashtag
+    assert h("Damir Muhammadiyev") == "#Damir_Muhammadiyev"
+    assert h("O'zbekcha") == "#Ozbekcha" and h("Oʻzbekcha") == "#Ozbekcha"
+    assert h("5-modul") == "#5_modul"
+    assert h("Имплантология (база)") == "#Имплантология_база"
+    assert h("2024") == "" and h("—") == ""
+
+
+def test_caption_has_name_path_and_tags():
+    c = bot_section.post_caption("Modul 5 dars 1", "🇺🇿 O'zbekcha video", ["Implantologiya", "Damir Muhammadiyev", "5-modul"],
+                                 "video", "#dars_ab12cd", (2, 3))
+    lines = c.split("\n")
+    assert lines[0] == "🎬 Modul 5 dars 1 — 🇺🇿 O'zbekcha video — 2/3-qism"
+    assert lines[1] == "📍 Video Baza / Implantologiya / Damir Muhammadiyev / 5-modul"
+    assert lines[2] == "#Implantologiya #Damir_Muhammadiyev #5_modul #video #dars_ab12cd"
+    long = bot_section.post_caption("x" * 3000, None, ["A"], "file", "#dars_1", None)
+    assert len(long) <= 1024 and long.endswith("#A #fayl #dars_1")
+
+
+def test_channel_post_caption_uses_folder_tags(client):
+    client.post("/api/bot/channel", data={"chat": "-1001234567890"})
+    top = client.post("/api/bot/folders", data={"name": "Implantologiya"}).json()["id"]
+    sub = client.post("/api/bot/folders", data={"name": "5-modul", "parent_id": top}).json()["id"]
+    FakeTG.calls = []
+    cid = _upload_cloud(client)
+    client.post("/api/bot/upload-cloud", data={"cloud_file_id": cid, "folder_id": sub, "remove_from_library": "false"})
+    _wait_done(cid)
+    cap = [d for m, d in FakeTG.calls if m == "sendVideo"][-1]["caption"]
+    assert cap.startswith("🎬 Kanal dars\n📍 Video Baza / Implantologiya / 5-modul\n")
+    assert "#Implantologiya #5_modul #video #dars_" in cap

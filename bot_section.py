@@ -202,6 +202,49 @@ def clear_channel():
     return {"ok": True, "channel": None}
 
 
+# ------------------------------------------------------------------ post yozuvi va heshteglar
+KIND_TAGS = {"video": "#video", "audio": "#audio", "file": "#fayl"}
+_APOSTROPHES = re.compile(r"[ʻʼ’‘'`´]")
+_NON_TAG = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def hashtag(text: str) -> str:
+    """'Damir Muhammadiyev' -> '#Damir_Muhammadiyev', "O'zbekcha" -> '#Ozbekcha', '5-modul' -> '#5_modul'.
+    Telegram heshtegida faqat harf, raqam va _ bo'ladi; faqat raqamdan iborat teg ishlamaydi."""
+    t = _NON_TAG.sub("_", _APOSTROPHES.sub("", text or "")).strip("_")
+    t = re.sub(r"_+", "_", t)[:40].strip("_")
+    if not t or t.isdigit():
+        return ""
+    return "#" + t
+
+
+def folder_names(owner_id, folder_id) -> list:
+    path = ideaflow_bot.folder_path(owner_id, folder_id) if folder_id else ""
+    return [] if not path or path == "Ildiz" else path.split(" / ")
+
+
+def post_caption(title: str, label: str, folders: list, kind: str, item_tag: str, part: tuple = None) -> str:
+    """Kanal posti tagidagi yozuv. Kanalda qidirish uchun:
+        🎬 Nomi — O'zbekcha video — 1/3-qism
+        📍 Video Baza / Implantologiya / Damir Muhammadiyev / 5-modul
+        #Implantologiya #Damir_Muhammadiyev #5_modul #video #dars_ab12cd
+    Papka teglari - papka bo'yicha; tur tegi (#video/#audio/#fayl); #dars_... - bitta darsning hamma
+    qismlari va fayllari (video, SRT, audio) birga topiladi."""
+    head = title + (f" — {label}" if label else "")
+    if part and part[1] > 1:
+        head += f" — {part[0]}/{part[1]}-qism"
+    tags = []
+    for t in [hashtag(f) for f in folders] + [KIND_TAGS.get(kind, ""), item_tag]:
+        if t and t not in tags:
+            tags.append(t)
+    location = "📍 Video Baza" + "".join(f" / {f}" for f in folders)
+    tail = f"\n{location}\n{' '.join(tags)}"
+    room = 1000 - len(tail) - 3
+    if len(head) > room:
+        head = head[:max(20, room - 1)] + "…"
+    return (f"🎬 {head}{tail}")[:1024]
+
+
 def _folder(owner: dict, folder_id: str) -> dict:
     f = db.fetchone("SELECT * FROM idea_folders WHERE id = ? AND user_id = ? AND root_type = ?",
                     (folder_id, owner["id"], ROOT))
@@ -518,6 +561,8 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                 g["parts"] = [Path(g["path"])]
         total = sum(len(g["parts"]) for g in groups)
         location = "🎬 Video Baza / " + ideaflow_bot.folder_path(owner_id, folder_id)
+        folders = folder_names(owner_id, folder_id)
+        item_tag = "#dars_" + re.sub(r"[^0-9a-z]", "", str(record_id).lower())[:6]
         uploaded, done = [], 0
         async with httpx.AsyncClient(timeout=UPLOAD_TIMEOUT) as client:
             for g in groups:
@@ -527,9 +572,6 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                 for i, part in enumerate(g["parts"], start=1):
                     db.execute(f"UPDATE {table} SET bot_upload_progress = ? WHERE id = ?",
                                (f"{done}/{total}", record_id))
-                    label = title + (f" — {g['label']}" if g["label"] else "")
-                    if n_parts > 1:
-                        label += f" — {i}/{n_parts}-qism"
                     if g["label"] is None:
                         base = title
                     elif g["kind"] == "file":
@@ -539,7 +581,8 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                         base = f"{title} — {clean_label}"
                     ext = source.suffix or ".mp4"
                     filename = f"{base}_{i:02d}{ext}" if n_parts > 1 else f"{base}{ext}"
-                    body = {"chat_id": chat_id, "caption": f"{label}\n📍 {location}"[:1000]}
+                    body = {"chat_id": chat_id,
+                            "caption": post_caption(title, g["label"], folders, g["kind"], item_tag, (i, n_parts))}
                     thumb = None
                     if g["kind"] == "video":
                         body["supports_streaming"] = "true"
