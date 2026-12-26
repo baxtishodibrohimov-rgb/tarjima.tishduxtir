@@ -1063,18 +1063,20 @@
   </details>
 
   <details class="card settings-collapsible admin-only" id="botChannelCard" ontoggle="if (this.open) loadBotChannel()">
-    <summary>Video Baza kanali (Telegram)</summary>
+    <summary>Video Baza guruhi (Telegram)</summary>
     <div class="settings-panel-body">
-    <p class="hint">Bot bo‘limiga yuklangan videolar va fayllar shaxsiy chatingiz o‘rniga yopiq Telegram kanalingizga tushadi. Server yoki bot ishlamay qolsa ham hammasi kanalda ko‘rinib turadi.</p>
+    <p class="hint">Bot bo‘limiga yuklangan videolar va fayllar (heshteglar bilan, albomlar ham) shaxsiy chatingiz o‘rniga yopiq Telegram guruhingizga tushadi va o‘sha yerda saqlanib turadi. Guruhda <b>/video</b> yozilsa, bot Video Baza papkalarini tugmalar bilan ko‘rsatadi va tanlangan darsni guruhga chiqarib beradi.</p>
     <ol class="hint" style="margin:6px 0 10px 18px; padding:0;">
-      <li>Telegram’da yangi kanal oching (turi: <b>Yopiq / Private</b>).</li>
-      <li>Kanal → Adminlar → Admin qo‘shish → botni toping va admin qiling («Xabar joylash» huquqi yoqilgan bo‘lsin).</li>
-      <li>Shu sahifani yangilang: kanal pastda chiqadi — «Shu kanalni tanlash»ni bosing. Chiqmasa, kanal havolasini yoki ID’sini (-100…) qo‘lda kiriting.</li>
+      <li>Telegram’da yangi guruh oching va uni <b>yopiq (Private)</b> qoldiring.</li>
+      <li>Guruhga botni qo‘shing, so‘ng Guruh → Adminlar → botni <b>admin</b> qiling.</li>
+      <li>Shu sahifani yangilang: guruh pastda chiqadi — «Shu guruhni tanlash»ni bosing. Chiqmasa, guruhdagi xabar havolasini (t.me/c/…) yoki ID’sini (-100…) kiriting.</li>
+      <li>Guruhda «✅ Video Baza shu guruhga ulandi» chiqadi. Keyin <b>/video</b> yozib sinab ko‘ring.</li>
     </ol>
+    <p class="hint">Kanal ham ulanadi (videolar tushadi), lekin kanalda botni chaqirib, papkalarni ko‘rib bo‘lmaydi.</p>
     <div id="botChannelCurrent" class="status"></div>
     <div id="botChannelSeen"></div>
     <div class="row">
-      <input type="text" id="botChannelInput" placeholder="-1001234567890, @kanal yoki t.me/... havola" style="flex:1; min-width:180px;">
+      <input type="text" id="botChannelInput" placeholder="-1001234567890 yoki t.me/c/... havola" style="flex:1; min-width:180px;">
       <button class="tiny-btn" onclick="saveBotChannel(document.getElementById('botChannelInput').value)">Tekshirish va saqlash</button>
     </div>
     <div class="status" id="botChannelStatus"></div>
@@ -6928,29 +6930,29 @@ async function loadBotChannel() {
     const d = await apiFetch('/api/bot/channel');
     const cur = d.channel;
     document.getElementById('botChannelCurrent').innerHTML = cur
-      ? `Hozir: <b>${escapeHtml(cur.title)}</b> <code>${escapeHtml(String(cur.id))}</code> — videolar shu kanalga tushadi. <button class="tiny-btn" onclick="clearBotChannel()">Shaxsiy chatga qaytarish</button>`
-      : 'Hozir: kanal tanlanmagan — videolar botning shaxsiy chatiga tushadi.';
+      ? `Hozir: <b>${escapeHtml(cur.title)}</b> <code>${escapeHtml(String(cur.id))}</code> — videolar shu yerga tushadi. <button class="tiny-btn" onclick="clearBotChannel()">Shaxsiy chatga qaytarish</button>`
+      : 'Hozir: guruh tanlanmagan — videolar botning shaxsiy chatiga tushadi.';
     const seen = (d.seen || []).filter(c => !cur || String(c.id) !== String(cur.id));
     document.getElementById('botChannelSeen').innerHTML = seen.length
-      ? '<label class="field">Bot admin qilingan kanallar:</label>' + seen.map(c =>
+      ? '<label class="field">Bot admin qilingan guruh va kanallar:</label>' + seen.map(c =>
           `<div class="row" style="justify-content:space-between;"><span>${escapeHtml(c.title)} <span class="hint">${escapeHtml(c.type)}${c.can_post ? '' : ' · «Xabar joylash» huquqi yo‘q'}</span></span>
-           <button class="tiny-btn" onclick="saveBotChannel('${escapeHtml(String(c.id))}')">Shu kanalni tanlash</button></div>`).join('')
+           <button class="tiny-btn" onclick="saveBotChannel('${escapeHtml(String(c.id))}')">${c.type === 'channel' ? 'Shu kanalni tanlash' : 'Shu guruhni tanlash'}</button></div>`).join('')
       : '';
   } catch (e) { setStatus('botChannelStatus', e.message, 'err'); }
 }
 async function saveBotChannel(chat) {
-  if (!String(chat || '').trim()) { setStatus('botChannelStatus', 'Kanalni kiriting.', 'err'); return; }
+  if (!String(chat || '').trim()) { setStatus('botChannelStatus', 'Guruhni kiriting.', 'err'); return; }
   setStatus('botChannelStatus', 'Tekshirilmoqda...');
   try {
     const form = new FormData(); form.append('chat', chat);
     const r = await apiFetch('/api/bot/channel', { method: 'POST', body: form });
-    setStatus('botChannelStatus', `✅ «${r.channel.title}» ulandi. Kanalga sinov xabari yuborildi.`);
+    setStatus('botChannelStatus', `✅ «${r.channel.title}» ulandi, sinov xabari yuborildi.${r.channel.type === 'channel' ? '' : ' Guruhda /video yozib sinab ko‘ring.'}`);
     document.getElementById('botChannelInput').value = '';
     loadBotChannel();
   } catch (e) { setStatus('botChannelStatus', e.message, 'err'); }
 }
 async function clearBotChannel() {
-  if (!confirm('Kanal o‘chirilsinmi? Bundan keyin videolar botning shaxsiy chatiga tushadi (kanaldagi videolar joyida qoladi).')) return;
+  if (!confirm('Guruh uzilsinmi? Bundan keyin videolar botning shaxsiy chatiga tushadi (guruhdagi videolar joyida qoladi).')) return;
   try { await apiFetch('/api/bot/channel', { method: 'DELETE' }); setStatus('botChannelStatus', ''); loadBotChannel(); }
   catch (e) { setStatus('botChannelStatus', e.message, 'err'); }
 }

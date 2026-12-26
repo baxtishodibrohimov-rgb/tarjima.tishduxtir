@@ -187,11 +187,20 @@ async def set_channel(chat: str = Form(...)):
         me = await _tg(client, "getMe")
         member = await _tg(client, "getChatMember", chat_id=info["id"], user_id=me["id"])
         if member.get("status") not in ("administrator", "creator"):
-            raise HTTPException(400, f"Bot «{info.get('title')}» da admin emas. Kanal sozlamalarida botni admin qiling.")
+            raise HTTPException(400, f"Bot «{info.get('title')}» da admin emas. Guruh (kanal) sozlamalarida botni admin qiling.")
         if info["type"] == "channel" and not member.get("can_post_messages"):
             raise HTTPException(400, "Botda «Xabar joylash» (Post messages) huquqi yo'q - kanal admin sozlamasida yoqing.")
-        await _tg(client, "sendMessage", chat_id=info["id"],
-                  text="✅ Darslik Studiyasi: 🎬 Video Baza shu kanalga ulandi. Bundan keyin yuklangan videolar shu yerga tushadi.")
+        if info["type"] == "channel":
+            text = "✅ Darslik Studiyasi: 🎬 Video Baza shu kanalga ulandi. Bundan keyin yuklangan videolar shu yerga tushadi."
+        else:
+            text = ("✅ Darslik Studiyasi: 🎬 Video Baza shu guruhga ulandi. Bundan keyin yuklangan videolar shu yerga "
+                    "tushadi.\n\nPapkalarni ko'rish va darsni chiqarish uchun /video yozing.")
+            try:  # guruhda "/" bosilganda /video buyrug'i ko'rinib tursin
+                await _tg(client, "setMyCommands", scope=json.dumps({"type": "chat", "chat_id": info["id"]}),
+                          commands=json.dumps([{"command": "video", "description": "🎬 Video Baza papkalari"}]))
+            except HTTPException:
+                pass
+        await _tg(client, "sendMessage", chat_id=info["id"], text=text)
     ch = {"id": info["id"], "title": info.get("title") or str(info["id"]), "type": info["type"]}
     db.set_setting(CHANNEL_KEY, json.dumps(ch, ensure_ascii=False))
     return {"ok": True, "channel": ch}
@@ -613,8 +622,8 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                         hint = ""
                         if video_base_channel() and re.search(r"chat not found|not enough rights|have no rights|"
                                                               r"bot is not a member|kicked", resp.text, re.I):
-                            hint = (" — bot Video Baza kanalida admin emas yoki huquqi yo'q. Sozlamalar -> "
-                                    "Video Baza kanali bo'limida tekshiring.")
+                            hint = (" — bot Video Baza guruhida (kanalida) admin emas yoki huquqi yo'q. Sozlamalar -> "
+                                    "Video Baza guruhi bo'limida tekshiring.")
                         raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}{hint}")
                     kind = g["kind"] if message.get(field) and g["kind"] != "file" else "file"
                     uploaded.append((g, media["file_id"], kind, filename, Path(part).stat().st_size))

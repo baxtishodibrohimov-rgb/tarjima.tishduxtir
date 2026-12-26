@@ -1316,9 +1316,12 @@ async def run_daily_reviews():
 
 async def _handle_update(update):
     if update.get("my_chat_member"):
-        # Bot kanal/guruhga admin qilindi yoki chiqarildi - Video Baza kanali uchun eslab qolinadi.
+        # Bot kanal/guruhga admin qilindi yoki chiqarildi - Video Baza guruhi/kanali uchun eslab qolinadi.
         import bot_section
         bot_section.remember_chat_membership(update["my_chat_member"])
+        return
+    import video_group
+    if await video_group.handle_update(update):  # Video Baza guruhi (va boshqa guruhlarda jim turish)
         return
     if update.get("callback_query"):
         await handle_callback(update["callback_query"])
