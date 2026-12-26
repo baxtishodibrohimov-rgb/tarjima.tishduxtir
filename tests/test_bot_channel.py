@@ -36,11 +36,11 @@ class FakeTG:
             result = {"id": 42, "username": "darslik_bot"}
         elif method == "getChatMember":
             result = FakeTG.member
-        elif method == "sendMessage":
+        elif method in ("sendMessage", "editMessageCaption", "setMyCommands"):
             result = {"message_id": 1}
         else:
             field = next(iter(files))
-            result = {field: {"file_id": f"F{len(FakeTG.calls)}"}}
+            result = {field: {"file_id": f"F{len(FakeTG.calls)}"}, "message_id": 100 + len(FakeTG.calls)}
 
         class R:
             text = "ok"
@@ -245,3 +245,46 @@ def test_album_validation(client, tmp_path):
     assert r.status_code == 400 and "2 tadan" in r.json()["detail"]
     r = client.post("/api/bot/upload-album", data={"video_ids": f"{one},yoq-video"})
     assert r.status_code == 404
+
+
+def test_auto_send_when_learning_ready_and_in_folder_then_follow_folder(client, tmp_path):
+    import asyncio
+    client.post("/api/bot/channel", data={"chat": "-1001234567890"})
+    owner = db.fetchone("SELECT id FROM users WHERE username = 'admin'")["id"]
+    vid = _final_video(tmp_path, "Avto dars.mp4")
+    exp = tmp_path / "learning_export.mp4"
+    exp.write_bytes(b"\0" * 2000)
+    db.execute("INSERT INTO learning_tracks (id, video_id, export_status, export_video_path) VALUES (?, ?, 'ready', ?)",
+               (db.new_id(), vid, str(exp)))
+    # papkasiz - yuborilmaydi
+    asyncio.run(bot_section.sync_library_video(vid))
+    assert db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] in (None, "none")
+    import project_archive
+    folder = project_archive.library_folder(owner, ["Avto Implant", "Avto 1-modul"])
+    FakeTG.calls = []
+    r = client.post(f"/api/videos/{vid}/folder", data={"folder_id": folder})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        if db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] == "done":
+            break
+        time.sleep(0.05)
+    v = db.fetchone("SELECT * FROM videos WHERE id = ?", (vid,))
+    assert v["bot_upload_status"] == "done" and v["bot_auto"] == 1, v["bot_upload_error"]
+    item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (v["bot_item_id"],))
+    assert ideaflow_bot.folder_path(item["user_id"], item["folder_id"]) == "Avto Implant / Avto 1-modul"
+    caps = [d["caption"] for m, d in FakeTG.calls if m == "sendVideo"]
+    assert caps and all("#Avto_Implant #Avto_1_modul" in c for c in caps)
+    assert db.fetchone("SELECT 1 FROM videos WHERE id = ?", (vid,))  # o'chirilmadi
+    # papkasi o'zgarsa - Video Bazada ham ko'chadi va postlar heshteglari tahrirlanadi
+    other = project_archive.library_folder(owner, ["Avto Ortodontiya"])
+    FakeTG.calls = []
+    client.post(f"/api/videos/{vid}/folder", data={"folder_id": other})
+    for _ in range(100):
+        if any(m == "editMessageCaption" for m, _ in FakeTG.calls):
+            break
+        time.sleep(0.05)
+    item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (v["bot_item_id"],))
+    assert ideaflow_bot.folder_path(item["user_id"], item["folder_id"]) == "Avto Ortodontiya"
+    edits = [d for m, d in FakeTG.calls if m == "editMessageCaption"]
+    assert edits and all("#Avto_Ortodontiya" in d["caption"] and "Avto_Implant" not in d["caption"] for d in edits)
+    assert str(edits[0]["chat_id"]) == str(CHANNEL_ID) and edits[0]["message_id"]

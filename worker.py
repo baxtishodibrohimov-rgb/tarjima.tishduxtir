@@ -2485,6 +2485,11 @@ async def run_learning_export(video_id: str):
                    "export_with_intro = ?, export_error = ?, updated_at = ? WHERE id = ?",
                    (str(out_path), 1 if intro_path else 0, warn, db.now(), track["id"]))
         log(video_id, f"[Ruscha o'rganish] Yuklab olinadigan Learning videosi tayyor: {method}.")
+        try:  # Learning tayyor: video Kutubxona papkasida bo'lsa - Video Baza guruhiga avtomatik
+            import bot_section
+            await bot_section.sync_library_video(video_id)
+        except Exception as e:
+            log(video_id, f"Video Bazaga avtomatik yuborib bo'lmadi: {e}")
     except Exception as e:
         if _interrupted_by_restart(video_id, e, "Yuklab olinadigan Learning videosi"):
             return

@@ -92,3 +92,13 @@ def test_other_groups_and_chatter_are_ignored(sent):
 def test_group_migration_updates_setting(sent):
     run(video_group.handle_update({"message": {"chat": {"id": GROUP, "type": "group"}, "migrate_to_chat_id": -100111}}))
     assert bot_section.video_base_channel()["id"] == -100111
+
+
+def test_send_whole_folder(sent):
+    calls, owner = sent
+    mod = _folder(owner, "Butun modul")
+    for t in ("A dars", "B dars"):
+        _item(owner, t, mod, [("video", None, f"V-{t}")])
+    run(video_group.handle_update({"callback_query": {"id": "c", "data": f"gv:a:{mod}",
+                                                      "message": {"message_id": 3, "chat": {"id": GROUP}}}}))
+    assert [b["video"] for m, b in calls if m == "sendVideo"] == ["V-A dars", "V-B dars"]

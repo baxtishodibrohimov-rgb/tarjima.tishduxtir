@@ -554,6 +554,8 @@ _VIDEO_NEW_COLUMNS = {
     "bot_upload_folder_id": "TEXT",
     "bot_upload_title": "TEXT",
     "bot_item_id": "TEXT",
+    # Learning tayyor + Kutubxona papkasida -> Video Baza guruhiga avtomatik yuborilgan (papkasi kuzatiladi).
+    "bot_auto": "INTEGER DEFAULT 0",
     "split_restore_target": "TEXT",
     # Asosiy yakuniy videoga subtitr "kuydirilgan" (hardsub) nusxasi - ixtiyoriy,
     # foydalanuvchi so'rasa yaratiladi, asosiy final_video_path'ga UMUMAN tegmaydi.
@@ -734,6 +736,10 @@ _LEARNING_TRACK_NEW_COLUMNS = {
 _IDEA_ATTACHMENT_NEW_COLUMNS = {
     "group_label": "TEXT",
     "group_order": "INTEGER DEFAULT 0",
+    # Guruh/kanal posti - papka o'zgarsa tagidagi yozuv (heshteglar) tahrirlanadi.
+    "tg_chat_id": "TEXT",
+    "tg_message_id": "INTEGER",
+    "tg_tag": "TEXT",
 }
 
 

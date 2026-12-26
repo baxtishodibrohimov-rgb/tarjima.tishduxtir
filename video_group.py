@@ -73,6 +73,8 @@ def folder_view(folder_id=None, page=0):
         if page < pages - 1:
             nav.append({"text": "▶️", "callback_data": f"gv:f:{here}:{page + 1}"})
         keyboard.append(nav)
+    if items and folder_id:
+        keyboard.append([{"text": f"📤 Hammasini chiqarish ({len(items)})", "callback_data": f"gv:a:{folder_id}"}])
     bottom = []
     if folder_id:
         parent = db.fetchone("SELECT parent_folder_id FROM idea_folders WHERE id = ?", (folder_id,))
@@ -141,6 +143,11 @@ async def handle_update(update) -> bool:
             await send_group_item(chat_id, parts[2])
         elif action == "g" and len(parts) > 3:
             await send_group_item(chat_id, parts[2], parts[3])
+        elif action == "a" and len(parts) > 2:
+            owner = bot.owner_profile()
+            for it in db.fetchall("SELECT id FROM idea_items WHERE user_id = ? AND root_type = ? AND folder_id = ? "
+                                  "ORDER BY title COLLATE NOCASE, created_at", ((owner or {}).get("id"), ROOT, parts[2])):
+                await send_group_item(chat_id, it["id"])
         elif action == "x":
             await bot.delete_message(chat_id, message.get("message_id"))
         return True

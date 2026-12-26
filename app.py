@@ -687,9 +687,12 @@ async def delete_folder(folder_id: str):
     f = db.fetchone("SELECT id, parent_id FROM folders WHERE id = ?", (folder_id,))
     if not f:
         raise HTTPException(404, "Papka topilmadi.")
+    moved = [r["id"] for r in db.fetchall("SELECT id FROM videos WHERE folder_id = ?", (folder_id,))]
     db.execute("UPDATE videos SET folder_id = ? WHERE folder_id = ?", (f["parent_id"], folder_id))
     db.execute("UPDATE folders SET parent_id = ? WHERE parent_id = ?", (f["parent_id"], folder_id))
     db.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+    import bot_section
+    bot_section.sync_library_videos(moved)
     return {"ok": True}
 
 
@@ -706,6 +709,8 @@ async def set_video_folder(video_id: str, folder_id: str = Form("")):
             raise HTTPException(404, "Papka topilmadi.")
     # Yangi papkada eng yuqorida turadi (keyin qo'lda tartiblash mumkin).
     db.execute("UPDATE videos SET folder_id = ?, sort_order = 0 WHERE id = ?", (folder_id, video_id))
+    import bot_section
+    bot_section.sync_library_videos([video_id])  # Learning tayyor bo'lsa - Video Baza guruhiga / papkasini moslash
     return {"ok": True}
 
 

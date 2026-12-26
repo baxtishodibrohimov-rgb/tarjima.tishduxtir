@@ -1074,6 +1074,10 @@
     </ol>
     <p class="hint">Kanal ham ulanadi (videolar tushadi), lekin kanalda botni chaqirib, papkalarni ko‘rib bo‘lmaydi.</p>
     <div id="botChannelCurrent" class="status"></div>
+    <label style="display:flex; gap:8px; align-items:flex-start; margin:8px 0; font-size:13.5px;">
+      <input type="checkbox" id="botAutoToggle" onchange="saveBotAuto(this.checked)" style="margin-top:3px;">
+      <span><b>Avtomatik yuborish:</b> Learning videosi (intro bilan) tayyor bo‘lgan va Kutubxonada papkaga qo‘yilgan dars butun loyihasi bilan guruhga, Video Bazadagi xuddi shu papkaga o‘zi tushadi. Papkasiz video yuborilmaydi. Keyin Kutubxonada papkasi o‘zgarsa, Video Bazadagi papkasi va guruhdagi heshteglar ham yangilanadi. Kutubxonadan o‘chirilmaydi.</span>
+    </label>
     <div id="botChannelSeen"></div>
     <div class="row">
       <input type="text" id="botChannelInput" placeholder="-1001234567890 yoki t.me/c/... havola" style="flex:1; min-width:180px;">
@@ -6925,8 +6929,13 @@ async function saveLocalSttModel(model) {
   } catch (e) { setStatus('localSttStatus', e.message, 'err'); }
 }
 
+async function saveBotAuto(on) {
+  try { await botPost('/api/bot/auto', { enabled: on ? 'true' : 'false' }); }
+  catch (e) { setStatus('botChannelStatus', 'Xato: ' + e.message, 'err'); }
+}
 async function loadBotChannel() {
   try {
+    apiFetch('/api/bot/auto').then(a => { document.getElementById('botAutoToggle').checked = !!a.enabled; }).catch(() => {});
     const d = await apiFetch('/api/bot/channel');
     const cur = d.channel;
     document.getElementById('botChannelCurrent').innerHTML = cur

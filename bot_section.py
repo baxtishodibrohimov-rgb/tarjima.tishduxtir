@@ -277,6 +277,12 @@ def _parts(item_id: str) -> list:
                        "ORDER BY COALESCE(group_order, 0), rowid", (item_id,))
 
 
+def _subtree_items(owner_id: str, folder_id: str) -> list:
+    ids = _descendants(owner_id, folder_id) | {folder_id}
+    return [r["id"] for r in db.fetchall("SELECT id, folder_id FROM idea_items WHERE user_id = ? AND root_type = ?",
+                                         (owner_id, ROOT)) if r["folder_id"] in ids]
+
+
 def _descendants(owner_id: str, folder_id: str) -> set:
     rows = db.fetchall("SELECT id, parent_folder_id FROM idea_folders WHERE user_id = ? AND root_type = ?",
                        (owner_id, ROOT))
@@ -349,18 +355,19 @@ def create_folder(name: str = Form(...), parent_id: str = Form("")):
 
 
 @router.post("/folders/{folder_id}/rename")
-def rename_folder(folder_id: str, name: str = Form(...)):
+async def rename_folder(folder_id: str, name: str = Form(...)):
     owner = _owner()
     _folder(owner, folder_id)
     name = name.strip()[:80]
     if not name:
         raise HTTPException(400, "Papka nomini kiriting.")
     db.execute("UPDATE idea_folders SET name = ?, updated_at = ? WHERE id = ?", (name, db.now(), folder_id))
+    _spawn(retag_items(_subtree_items(owner["id"], folder_id)))
     return {"ok": True}
 
 
 @router.post("/folders/{folder_id}/move")
-def move_folder(folder_id: str, parent_id: str = Form("")):
+async def move_folder(folder_id: str, parent_id: str = Form("")):
     owner = _owner()
     _folder(owner, folder_id)
     if parent_id:
@@ -369,6 +376,7 @@ def move_folder(folder_id: str, parent_id: str = Form("")):
             raise HTTPException(400, "Papkani o'zining ichiga ko'chirib bo'lmaydi.")
     db.execute("UPDATE idea_folders SET parent_folder_id = ?, updated_at = ? WHERE id = ?",
                (parent_id or None, db.now(), folder_id))
+    _spawn(retag_items(_subtree_items(owner["id"], folder_id)))
     return {"ok": True}
 
 
@@ -387,24 +395,26 @@ def delete_folder(folder_id: str):
 # ------------------------------------------------------------------ videolar
 
 @router.post("/items/{item_id}/move")
-def move_item(item_id: str, folder_id: str = Form("")):
+async def move_item(item_id: str, folder_id: str = Form("")):
     owner = _owner()
     _item(owner, item_id)
     if folder_id:
         _folder(owner, folder_id)
     db.execute("UPDATE idea_items SET folder_id = ?, updated_at = ? WHERE id = ?",
                (folder_id or None, db.now(), item_id))
+    _spawn(retag_item(item_id))
     return {"ok": True}
 
 
 @router.post("/items/{item_id}/rename")
-def rename_item(item_id: str, title: str = Form(...)):
+async def rename_item(item_id: str, title: str = Form(...)):
     owner = _owner()
     _item(owner, item_id)
     title = title.strip()[:200]
     if not title:
         raise HTTPException(400, "Nomini kiriting.")
     db.execute("UPDATE idea_items SET title = ?, updated_at = ? WHERE id = ?", (title, db.now(), item_id))
+    _spawn(retag_item(item_id))
     return {"ok": True}
 
 
@@ -626,7 +636,8 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
                                     "Video Baza guruhi bo'limida tekshiring.")
                         raise RuntimeError(f"Telegram xatosi ({filename}): {resp.text[:300]}{hint}")
                     kind = g["kind"] if message.get(field) and g["kind"] != "file" else "file"
-                    uploaded.append((g, media["file_id"], kind, filename, Path(part).stat().st_size))
+                    uploaded.append((g, media["file_id"], kind, filename, Path(part).stat().st_size,
+                                     message.get("message_id")))
                     done += 1
 
         if folder_id and not db.fetchone("SELECT 1 FROM idea_folders WHERE id = ?", (folder_id,)):
@@ -635,11 +646,12 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         item_id = db.new_id()
         db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
                    "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, title, now, now))
-        for g, file_id, kind, filename, size in uploaded:
+        for g, file_id, kind, filename, size, msg_id in uploaded:
             db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
-                       "file_size, telegram_file_id, group_label, group_order, created_at) "
-                       "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (db.new_id(), owner_id, item_id, kind, filename, size, file_id, g["label"], g["order"], now))
+                       "file_size, telegram_file_id, group_label, group_order, created_at, tg_chat_id, tg_message_id, tg_tag) "
+                       "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (db.new_id(), owner_id, item_id, kind, filename, size, file_id, g["label"], g["order"], now,
+                        str(chat_id), msg_id, item_tag))
         if table == "videos":
             db.execute("UPDATE videos SET bot_upload_status = 'done', bot_upload_progress = ?, bot_item_id = ? "
                        "WHERE id = ?", (f"{total}/{total}", item_id, record_id))
@@ -932,7 +944,7 @@ async def _album_job(videos, folder_id, remove_from_library, owner_id, chat_id):
                         raise RuntimeError("Telegram javobida video yo'q.")
                     kind = "video" if msg.get("video") else "file"
                     name = f"{v['title']}_{i:02d}.mp4" if n > 1 else f"{v['title']}.mp4"
-                    results[v["id"]].append((media_obj["file_id"], kind, name, part.stat().st_size))
+                    results[v["id"]].append((media_obj["file_id"], kind, name, part.stat().st_size, msg.get("message_id")))
                     done += 1
 
         if folder_id and not db.fetchone("SELECT 1 FROM idea_folders WHERE id = ?", (folder_id,)):
@@ -944,11 +956,11 @@ async def _album_job(videos, folder_id, remove_from_library, owner_id, chat_id):
             item_id = item_ids[v["id"]] = db.new_id()
             db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
                        "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, v["title"], now, now))
-            for file_id, kind, name, size in results[v["id"]]:
+            for file_id, kind, name, size, msg_id in results[v["id"]]:
                 db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
-                           "file_size, telegram_file_id, group_label, group_order, created_at) "
-                           "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, NULL, 0, ?)",
-                           (db.new_id(), owner_id, item_id, kind, name, size, file_id, now))
+                           "file_size, telegram_file_id, group_label, group_order, created_at, tg_chat_id, tg_message_id, tg_tag) "
+                           "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?)",
+                           (db.new_id(), owner_id, item_id, kind, name, size, file_id, now, str(chat_id), msg_id, tags[v["id"]]))
             n = len(results[v["id"]])
             db.execute("UPDATE videos SET bot_upload_status = 'done', bot_upload_progress = ?, bot_item_id = ? WHERE id = ?",
                        (f"{n}/{n}", item_id, v["id"]))
@@ -974,3 +986,126 @@ def recover_interrupted_uploads():
         db.execute(f"UPDATE {table} SET bot_upload_status = 'error', bot_upload_error = ? "
                    "WHERE bot_upload_status = 'uploading'",
                    ("Server qayta ishga tushdi - yuklash to'xtab qoldi. Qayta urinib ko'ring.",))
+
+
+# ------------------------------------------------------------------ avtomatik yuborish va papka kuzatuvi
+AUTO_KEY = "video_base_auto"
+
+
+def auto_enabled() -> bool:
+    return (db.get_setting(AUTO_KEY, "1") or "1") == "1"
+
+
+@router.get("/auto")
+def get_auto():
+    return {"enabled": auto_enabled(), "target": video_base_channel()}
+
+
+@router.post("/auto")
+def set_auto(enabled: bool = Form(...)):
+    db.set_setting(AUTO_KEY, "1" if enabled else "0")
+    return {"enabled": enabled}
+
+
+def library_folder_names(folder_id) -> list:
+    names, cur = [], folder_id
+    for _ in range(20):
+        if not cur:
+            break
+        f = db.fetchone("SELECT name, parent_id FROM folders WHERE id = ?", (cur,))
+        if not f:
+            break
+        names.insert(0, f["name"])
+        cur = f["parent_id"]
+    return names
+
+
+def ensure_vb_folder(owner_id: str, names: list):
+    """Kutubxona papka yo'lining Video Bazadagi nusxasi (nomi bo'yicha topadi, yo'qini ochadi)."""
+    parent = None
+    for name in names:
+        rows = db.fetchall("SELECT id, name FROM idea_folders WHERE user_id = ? AND root_type = ? AND parent_folder_id IS ?",
+                           (owner_id, ROOT, parent))
+        f = next((r for r in rows if r["name"].casefold() == name.casefold()), None)
+        if f:
+            parent = f["id"]
+            continue
+        new_id = db.new_id()
+        db.execute("INSERT INTO idea_folders (id, user_id, parent_folder_id, root_type, name, created_at, updated_at) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?)", (new_id, owner_id, parent, ROOT, name[:80], db.now(), db.now()))
+        parent = new_id
+    return parent
+
+
+def learning_ready(video_id: str) -> bool:
+    t = db.fetchone("SELECT export_status, export_video_path FROM learning_tracks WHERE video_id = ?", (video_id,))
+    return bool(t and t["export_status"] == "ready" and t["export_video_path"] and Path(t["export_video_path"]).exists())
+
+
+async def retag_item(item_id: str):
+    """Guruh/kanaldagi postlar tagidagi yozuvni (nom, papka yo'li, heshteglar) hozirgi holatga moslaydi."""
+    item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (item_id,))
+    if not item or not IDEA_BOT_TOKEN:
+        return
+    folders = folder_names(item["user_id"], item["folder_id"])
+    atts = db.fetchall("SELECT * FROM idea_attachments WHERE related_type = 'item' AND related_id = ? "
+                       "AND tg_message_id IS NOT NULL ORDER BY COALESCE(group_order, 0), rowid", (item_id,))
+    groups = {}
+    for a in atts:
+        groups.setdefault(a["group_order"] or 0, []).append(a)
+    async with httpx.AsyncClient(timeout=30) as client:
+        for parts in groups.values():
+            for n, a in enumerate(parts, start=1):
+                kind = a["file_kind"] if a["file_kind"] in ("video", "audio") else "file"
+                caption = post_caption(item["title"], a["group_label"], folders, kind, a["tg_tag"] or "", (n, len(parts)))
+                try:
+                    await client.post(_bot_url("editMessageCaption"), data={
+                        "chat_id": a["tg_chat_id"], "message_id": a["tg_message_id"], "caption": caption})
+                except Exception as e:  # "message is not modified" va h.k. - muhim emas
+                    print(f"[bot_section] editMessageCaption: {e}", flush=True)
+
+
+def _spawn(coro):
+    try:
+        asyncio.get_running_loop().create_task(coro)
+    except RuntimeError:
+        coro.close()
+
+
+async def sync_library_video(video_id: str):
+    """Kutubxonadagi video uchun: Learning tayyor + papkada bo'lsa - Video Baza guruhiga avtomatik yuboradi
+    (butun loyiha, Kutubxonadan O'CHIRMASDAN); avval yuborilgan bo'lsa - Video Bazadagi papkasini Kutubxona
+    papkasiga moslab, guruhdagi postlar heshteglarini yangilaydi."""
+    v = db.fetchone("SELECT * FROM videos WHERE id = ?", (video_id,))
+    owner = ideaflow_bot.owner_profile()
+    if not v or not owner or not IDEA_BOT_TOKEN:
+        return
+    item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (v["bot_item_id"],)) if v["bot_item_id"] else None
+    if item and v["bot_auto"]:
+        target = ensure_vb_folder(owner["id"], library_folder_names(v["folder_id"])) if v["folder_id"] else None
+        if item["folder_id"] != target:
+            db.execute("UPDATE idea_items SET folder_id = ?, updated_at = ? WHERE id = ?", (target, db.now(), item["id"]))
+            db.log_line(video_id, "Video Bazadagi papkasi Kutubxonaga moslandi: " + ideaflow_bot.folder_path(owner["id"], target))
+        await retag_item(item["id"])
+        return
+    if item or not auto_enabled() or not video_base_channel() or not v["folder_id"]:
+        return
+    if v["bot_upload_status"] == "uploading" or not learning_ready(video_id):
+        return
+    groups = project_files(v)
+    if not groups:
+        return
+    target = ensure_vb_folder(owner["id"], library_folder_names(v["folder_id"]))
+    db.execute("UPDATE videos SET bot_auto = 1 WHERE id = ?", (video_id,))
+    db.log_line(video_id, "Learning tayyor va video papkada - Video Baza guruhiga avtomatik yuborilmoqda.")
+    _start_upload("videos", video_id, groups, Path(v["original_name"] or "video").stem[:200], target, False, owner)
+
+
+def sync_library_videos(video_ids):
+    for vid in video_ids:
+        _spawn(sync_library_video(vid))
+
+
+async def retag_items(item_ids):
+    for iid in item_ids:
+        await retag_item(iid)
