@@ -649,6 +649,145 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         shutil.rmtree(split_root, ignore_errors=True)
 
 
+# ------------------------------------------------------------------ albom (bir nechta video - bitta xabar)
+ALBUM_MAX = 10          # Telegram: bitta albomda ko'pi bilan 10 ta media
+ALBUM_TIMEOUT = 4 * 60 * 60
+
+
+@router.post("/upload-album")
+async def upload_album(video_ids: str = Form(...), variant: str = Form("final"), folder_id: str = Form(""),
+                       remove_from_library: bool = Form(False)):
+    """Kutubxonadagi 2-10 ta videoni (masalan bitta modul) kanalga BITTA ALBOM qilib yuboradi. Saytda har biri
+    Video Bazada alohida element bo'lib turadi. 1.9 GB dan katta video qismlarga bo'linadi; jami 10 tadan
+    oshsa - ketma-ket bir nechta albom."""
+    owner = _owner()
+    if not IDEA_BOT_TOKEN:
+        raise HTTPException(400, "Bot sozlanmagan (IDEA_BOT_TOKEN).")
+    if variant not in VARIANTS:
+        raise HTTPException(400, "Noto'g'ri variant.")
+    ids = [x for x in dict.fromkeys(i.strip() for i in video_ids.split(",")) if x]
+    if not 2 <= len(ids) <= ALBUM_MAX:
+        raise HTTPException(400, f"Albom uchun 2 tadan {ALBUM_MAX} tagacha video tanlang.")
+    column, suffix = VARIANTS[variant]
+    videos = []
+    for vid in ids:
+        v = db.fetchone("SELECT * FROM videos WHERE id = ?", (vid,))
+        if not v:
+            raise HTTPException(404, f"Video topilmadi: {vid}")
+        if v["bot_upload_status"] == "uploading":
+            raise HTTPException(409, f"«{v['original_name']}» hozir botga yuklanmoqda.")
+        path = v[column]
+        if not path or not Path(path).exists():
+            raise HTTPException(400, f"«{v['original_name']}»: bu variant uchun video fayli serverda yo'q.")
+        videos.append({"id": vid, "path": path, "title": (Path(v["original_name"] or "video").stem + suffix)[:200]})
+    if folder_id:
+        _folder(owner, folder_id)
+    for v in videos:
+        db.execute("UPDATE videos SET bot_upload_status = 'uploading', bot_upload_error = NULL, bot_upload_progress = '', "
+                   "bot_upload_folder_id = ?, bot_upload_title = ? WHERE id = ?", (folder_id or None, v["title"], v["id"]))
+    asyncio.create_task(_album_job(videos, folder_id or None, remove_from_library, owner["id"], target_chat_id(owner)))
+    return {"ok": True, "videos": len(videos)}
+
+
+async def _album_job(videos, folder_id, remove_from_library, owner_id, chat_id):
+    import app
+    loop = asyncio.get_event_loop()
+    split_root = SPLIT_DIR / f"album_{videos[0]['id']}"
+    try:
+        entries = []  # (video, part_no, n_parts, path)
+        for v in videos:
+            async with app._SPLIT_LOCK:
+                out = split_root / v["id"]
+                shutil.rmtree(out, ignore_errors=True)
+                parts = await loop.run_in_executor(None, transcription.split_video_by_size, Path(v["path"]), out)
+            for i, part in enumerate(parts, start=1):
+                entries.append((v, i, len(parts), Path(part)))
+        folders = folder_names(owner_id, folder_id)
+        tags = {v["id"]: "#dars_" + re.sub(r"[^0-9a-z]", "", v["id"].lower())[:6] for v in videos}
+        results = {v["id"]: [] for v in videos}
+        total, done = len(entries), 0
+        async with httpx.AsyncClient(timeout=ALBUM_TIMEOUT) as client:
+            for b in range(0, total, ALBUM_MAX):
+                batch = entries[b:b + ALBUM_MAX]
+                for v, *_ in batch:
+                    db.execute("UPDATE videos SET bot_upload_progress = ? WHERE id = ?", (f"{done}/{total}", v["id"]))
+                media, thumbs = [], []
+                with ExitStack() as stack:
+                    files = {}
+                    for k, (v, i, n, part) in enumerate(batch):
+                        name = f"{v['title']}_{i:02d}.mp4" if n > 1 else f"{v['title']}.mp4"
+                        files[f"f{k}"] = (name, stack.enter_context(open(part, "rb")), "video/mp4")
+                        extra, thumb = await loop.run_in_executor(
+                            None, transcription.telegram_video_fields, part, transcription.TELEGRAM_THUMB_DIR)
+                        m = {"type": "video", "media": f"attach://f{k}", "supports_streaming": True,
+                             "caption": post_caption(v["title"], None, folders, "video", tags[v["id"]], (i, n))}
+                        m.update({key: int(val) for key, val in extra.items()})
+                        if thumb:
+                            files[f"t{k}"] = ("thumb.jpg", stack.enter_context(open(thumb, "rb")), "image/jpeg")
+                            m["thumbnail"] = f"attach://t{k}"
+                            thumbs.append(thumb)
+                        media.append(m)
+                    if len(media) == 1:
+                        m = media[0]
+                        body = {"chat_id": chat_id, "caption": m["caption"], "supports_streaming": "true",
+                                **{key: str(m[key]) for key in ("width", "height", "duration") if key in m}}
+                        files = {("video" if key == "f0" else "thumbnail"): val for key, val in files.items()}
+                        resp = await client.post(_bot_url("sendVideo"), data=body, files=files)
+                    else:
+                        resp = await client.post(_bot_url("sendMediaGroup"), files=files,
+                                                 data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)})
+                for t in thumbs:
+                    t.unlink(missing_ok=True)
+                try:
+                    data = resp.json()
+                except ValueError:
+                    data = {}
+                if not data.get("ok"):
+                    raise RuntimeError(f"Telegram xatosi (albom): {resp.text[:300]}")
+                messages = data["result"] if isinstance(data["result"], list) else [data["result"]]
+                if len(messages) != len(batch):
+                    raise RuntimeError(f"Telegram albomdagi {len(batch)} ta videodan {len(messages)} tasini qabul qildi.")
+                for (v, i, n, part), msg in zip(batch, messages):
+                    media_obj = msg.get("video") or msg.get("document")
+                    if not media_obj:
+                        raise RuntimeError("Telegram javobida video yo'q.")
+                    kind = "video" if msg.get("video") else "file"
+                    name = f"{v['title']}_{i:02d}.mp4" if n > 1 else f"{v['title']}.mp4"
+                    results[v["id"]].append((media_obj["file_id"], kind, name, part.stat().st_size))
+                    done += 1
+
+        if folder_id and not db.fetchone("SELECT 1 FROM idea_folders WHERE id = ?", (folder_id,)):
+            folder_id = None
+        now = db.now()
+        location = "🎬 Video Baza / " + ideaflow_bot.folder_path(owner_id, folder_id)
+        for v in videos:
+            item_id = db.new_id()
+            db.execute("INSERT INTO idea_items (id, user_id, folder_id, root_type, type, title, created_at, updated_at) "
+                       "VALUES (?, ?, ?, ?, 'video', ?, ?, ?)", (item_id, owner_id, folder_id, ROOT, v["title"], now, now))
+            for file_id, kind, name, size in results[v["id"]]:
+                db.execute("INSERT INTO idea_attachments (id, user_id, related_type, related_id, file_kind, file_name, "
+                           "file_size, telegram_file_id, group_label, group_order, created_at) "
+                           "VALUES (?, ?, 'item', ?, ?, ?, ?, ?, NULL, 0, ?)",
+                           (db.new_id(), owner_id, item_id, kind, name, size, file_id, now))
+            n = len(results[v["id"]])
+            db.execute("UPDATE videos SET bot_upload_status = 'done', bot_upload_progress = ?, bot_item_id = ? WHERE id = ?",
+                       (f"{n}/{n}", item_id, v["id"]))
+            db.log_line(v["id"], f"Video Bazaga albom bilan yuklandi ({len(videos)} ta video): {location}")
+        if remove_from_library:
+            for v in videos:
+                row = db.fetchone("SELECT * FROM videos WHERE id = ?", (v["id"],))
+                if row:
+                    app.delete_video_completely(row)
+    except Exception as e:
+        traceback.print_exc()
+        for v in videos:
+            db.execute("UPDATE videos SET bot_upload_status = 'error', bot_upload_error = ? WHERE id = ?",
+                       (f"Albom: {e}"[:500], v["id"]))
+            db.log_line(v["id"], f"Albomni yuklashda xato: {e}")
+    finally:
+        shutil.rmtree(split_root, ignore_errors=True)
+
+
 def recover_interrupted_uploads():
     for table in ("videos", "cloud_files"):
         db.execute(f"UPDATE {table} SET bot_upload_status = 'error', bot_upload_error = ? "

@@ -186,3 +186,62 @@ def test_channel_post_caption_uses_folder_tags(client):
     cap = [d for m, d in FakeTG.calls if m == "sendVideo"][-1]["caption"]
     assert cap.startswith("🎬 Kanal dars\n📍 Video Baza / Implantologiya / 5-modul\n")
     assert "#Implantologiya #5_modul #video #dars_" in cap
+
+
+class FakeAlbumTG(FakeTG):
+    async def post(self, url, data=None, files=None):
+        method = url.rsplit("/", 1)[-1]
+        if method != "sendMediaGroup":
+            return await super().post(url, data=data, files=files)
+        media = json.loads(data["media"])
+        FakeTG.calls.append((method, {"chat_id": data["chat_id"], "media": media, "files": sorted(files)}))
+        result = [{"message_id": i, "video": {"file_id": f"A{i}"}} for i in range(len(media))]
+
+        class R:
+            text = "ok"
+
+            def json(self):
+                return {"ok": True, "result": result}
+        return R()
+
+
+def _final_video(tmp_path, name):
+    owner = db.fetchone("SELECT id FROM users WHERE username = 'admin'")["id"]
+    vid = db.new_id()
+    f = tmp_path / f"{vid}.mp4"
+    f.write_bytes(b"\0" * 3000)
+    db.execute("INSERT INTO videos (id, original_name, status, owner_id, final_video_path, created_at, updated_at) "
+               "VALUES (?, ?, 'completed', ?, ?, ?, ?)", (vid, name, owner, str(f), db.now(), db.now()))
+    return vid
+
+
+def test_album_sends_one_media_group_to_channel(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(bot_section.httpx, "AsyncClient", FakeAlbumTG)
+    client.post("/api/bot/channel", data={"chat": "-1001234567890"})
+    folder = client.post("/api/bot/folders", data={"name": "6-modul"}).json()["id"]
+    ids = [_final_video(tmp_path, f"Modul 6 dars {i}.mp4") for i in (1, 2, 3)]
+    FakeTG.calls = []
+    r = client.post("/api/bot/upload-album", data={"video_ids": ",".join(ids), "folder_id": folder})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        if all(db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (i,))["s"] in ("done", "error") for i in ids):
+            break
+        time.sleep(0.05)
+    groups = [d for m, d in FakeTG.calls if m == "sendMediaGroup"]
+    assert len(groups) == 1 and str(groups[0]["chat_id"]) == str(CHANNEL_ID)
+    media = groups[0]["media"]
+    assert [m["caption"].split("\n")[0] for m in media] == [f"🎬 Modul 6 dars {i}" for i in (1, 2, 3)]
+    assert all("#6_modul #video" in m["caption"] for m in media)
+    for vid in ids:
+        v = db.fetchone("SELECT bot_upload_status, bot_item_id FROM videos WHERE id = ?", (vid,))
+        assert v["bot_upload_status"] == "done" and v["bot_item_id"]
+    tree = client.get("/api/bot/tree").json()
+    assert sum(1 for i in tree["items"] if i["folder_id"] == folder) == 3
+
+
+def test_album_validation(client, tmp_path):
+    one = _final_video(tmp_path, "Yolg'iz.mp4")
+    r = client.post("/api/bot/upload-album", data={"video_ids": one})
+    assert r.status_code == 400 and "2 tadan" in r.json()["detail"]
+    r = client.post("/api/bot/upload-album", data={"video_ids": f"{one},yoq-video"})
+    assert r.status_code == 404

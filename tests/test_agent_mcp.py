@@ -316,3 +316,8 @@ def test_papka_yaratish_and_place_video(agent):
     err, text = call(agent, "papkaga_qoyish", video_id=vid, papka_id=sub["id"])
     assert not err, text
     assert db.fetchone("SELECT folder_id FROM videos WHERE id = ?", (vid,))["folder_id"] == sub["id"]
+
+
+def test_video_baza_album_requires_confirmation(agent):
+    err, text = call(agent, "video_bazaga_albom", video_idlar=["a", "b"], tasdiqlandi=False)
+    assert err and "tasdiq" in text

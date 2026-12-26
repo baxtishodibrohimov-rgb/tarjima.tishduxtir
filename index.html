@@ -661,6 +661,34 @@
   <div class="status" id="botAddStatus"></div>
 </div>
 
+<div class="modal-backdrop" id="botAlbumModal-backdrop" onclick="closeModal('botAlbumModal')"></div>
+<div class="modal" id="botAlbumModal">
+  <div class="modal-head">
+    <h2>Albom qilib yuborish</h2>
+    <button class="tiny-btn modal-close-btn" onclick="closeModal('botAlbumModal')" title="Yopish" aria-label="Yopish">×</button>
+  </div>
+  <p class="hint">Kutubxonadagi 2–10 ta videoni (masalan bitta modul) Telegram’ga bitta albom — bitta xabar qilib yuboradi. Har post tagida nomi va papka heshteglari bo‘ladi; saytdagi Video Bazada har biri alohida turadi.</p>
+  <label class="field">Kutubxona papkasi</label>
+  <select id="botAlbumLibFolder" onchange="renderBotAlbumList()"></select>
+  <label class="field" style="margin-top:8px;">Qaysi video</label>
+  <select id="botAlbumVariant" onchange="renderBotAlbumList()">
+    <option value="final">O‘zbekcha yakuniy video</option>
+    <option value="subtitled">O‘zbekcha, subtitrli</option>
+    <option value="original">Asl video (tarjimasiz)</option>
+  </select>
+  <div id="botAlbumList" style="max-height:260px; overflow:auto; margin:8px 0; border:1px solid var(--border); border-radius:8px; padding:6px;"></div>
+  <label class="field">Video Bazadagi papka</label>
+  <select id="botAlbumFolder"></select>
+  <label style="display:flex; gap:8px; align-items:flex-start; margin-top:12px; font-size:13.5px;">
+    <input type="checkbox" id="botAlbumRemove" style="margin-top:3px;">
+    <span>Yuklangach Kutubxonadan o‘chirish — serverda joy bo‘shaydi (videolar Telegram’da va Video Bazada qoladi).</span>
+  </label>
+  <div class="row">
+    <button class="action" id="botAlbumSubmit" onclick="submitBotAlbum()">Albom qilib yuborish</button>
+  </div>
+  <div class="status" id="botAlbumStatus"></div>
+</div>
+
 <div class="modal-backdrop" id="folderModal-backdrop" onclick="closeModal('folderModal')"></div>
 <div class="modal" id="folderModal">
   <div class="modal-head">
@@ -2409,6 +2437,7 @@ function renderBotPage() {
       ${current ? `<button class="small-btn" onclick="openBotFolder(${current.parent_folder_id ? `'${current.parent_folder_id}'` : 'null'})">← ${escapeHtml(parentName || 'Orqaga')}</button>
       <strong>📁 ${escapeHtml(current.name)}</strong>` : ''}
       <span style="margin-left:auto;"></span>
+      <button class="small-btn" onclick="openBotAlbum()" title="Bir nechta videoni kanalga bitta albom qilib yuborish">📚 Albom</button>
       ${gearBtn}
     </div>`;
 
@@ -6897,6 +6926,58 @@ async function clearBotChannel() {
   if (!confirm('Kanal o‘chirilsinmi? Bundan keyin videolar botning shaxsiy chatiga tushadi (kanaldagi videolar joyida qoladi).')) return;
   try { await apiFetch('/api/bot/channel', { method: 'DELETE' }); setStatus('botChannelStatus', ''); loadBotChannel(); }
   catch (e) { setStatus('botChannelStatus', e.message, 'err'); }
+}
+
+let botAlbumVideos = [];
+async function openBotAlbum() {
+  setStatus('botAlbumStatus', '', '');
+  document.getElementById('botAlbumSubmit').disabled = false;
+  openModal('botAlbumModal');
+  document.getElementById('botAlbumList').innerHTML = '<p class="hint">Yuklanmoqda...</p>';
+  try {
+    const [videos, libFolders, tree] = await Promise.all([apiFetch('/api/videos'), apiFetch('/api/folders'), apiFetch('/api/bot/tree')]);
+    botTree = tree;
+    botAlbumVideos = videos;
+    const byParent = {};
+    libFolders.forEach(f => (byParent[f.parent_id || ''] = byParent[f.parent_id || ''] || []).push(f));
+    const flat = [];
+    (function walk(pid, depth) { (byParent[pid] || []).forEach(f => { flat.push([f, depth]); walk(f.id, depth + 1); }); })('', 0);
+    document.getElementById('botAlbumLibFolder').innerHTML = '<option value="">Barcha videolar</option>' +
+      flat.map(([f, d]) => `<option value="${f.id}">${'— '.repeat(d + 1)}${escapeHtml(f.name)}</option>`).join('');
+    document.getElementById('botAlbumFolder').innerHTML = botFolderOptions();
+    document.getElementById('botAlbumFolder').value = botFolderId || '';
+    renderBotAlbumList();
+  } catch (e) { setStatus('botAlbumStatus', 'Xato: ' + e.message, 'err'); }
+}
+function renderBotAlbumList() {
+  const folder = document.getElementById('botAlbumLibFolder').value;
+  const variant = document.getElementById('botAlbumVariant').value;
+  const list = botAlbumVideos.filter(v => (!folder || v.folder_id === folder) && (v.bot_variants || []).includes(variant)
+    && v.bot_upload_status !== 'uploading');
+  document.getElementById('botAlbumList').innerHTML = list.length ? list.map(v =>
+    `<label style="display:flex; gap:8px; align-items:center; padding:4px 2px; font-size:13.5px;">
+       <input type="checkbox" class="bot-album-check" value="${v.id}" onchange="updateBotAlbumCount()">
+       <span>${escapeHtml(v.original_name || '')}${v.bot_upload_status === 'done' ? ' <span class="hint">(avval yuklangan)</span>' : ''}</span></label>`).join('')
+    : '<p class="hint">Bu papkada shu turdagi tayyor video yo‘q.</p>';
+  updateBotAlbumCount();
+}
+function updateBotAlbumCount() {
+  const n = document.querySelectorAll('.bot-album-check:checked').length;
+  document.getElementById('botAlbumSubmit').textContent = n ? `Albom qilib yuborish (${n} ta)` : 'Albom qilib yuborish';
+}
+async function submitBotAlbum() {
+  const ids = [...document.querySelectorAll('.bot-album-check:checked')].map(x => x.value);
+  if (ids.length < 2 || ids.length > 10) { setStatus('botAlbumStatus', '2 tadan 10 tagacha video tanlang.', 'err'); return; }
+  const remove = document.getElementById('botAlbumRemove').checked;
+  if (remove && !confirm(`${ids.length} ta video yuborilgach Kutubxonadan o‘chirilsinmi?`)) return;
+  const btn = document.getElementById('botAlbumSubmit');
+  btn.disabled = true;
+  try {
+    await botPost('/api/bot/upload-album', { video_ids: ids.join(','), variant: document.getElementById('botAlbumVariant').value,
+      folder_id: document.getElementById('botAlbumFolder').value, remove_from_library: remove ? 'true' : 'false' });
+    closeModal('botAlbumModal');
+    loadBotTree();
+  } catch (e) { btn.disabled = false; setStatus('botAlbumStatus', 'Xato: ' + e.message, 'err'); }
 }
 
 /* ============ BIRLASHTIRISH: VIDEO + AUDIO + SUBTITR ============ */

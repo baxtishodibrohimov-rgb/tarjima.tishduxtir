@@ -662,6 +662,59 @@ async def t_intro(ctx: Ctx, a: dict):
                           data={"strip_stress": str(bool(a.get("urgusiz"))).lower()})
 
 
+@tool("video_baza_papkalari", "Telegram 🎬 Video Baza papkalari (faqat super-admin) va kanal sozlamasi.")
+async def t_vb_papkalar(ctx: Ctx, a: dict):
+    tree, ch = await asyncio.gather(ctx.call("GET", "/api/bot/tree"), ctx.call("GET", "/api/bot/channel"))
+    by = {f["id"]: f for f in tree.get("folders") or []}
+
+    def path(fid):
+        names, cur = [], fid
+        for _ in range(20):
+            f = by.get(cur)
+            if not f:
+                break
+            names.insert(0, f["name"])
+            cur = f["parent_folder_id"]
+        return " / ".join(names)
+    return {"bot_ulangan": tree.get("linked"), "kanal": ch.get("channel"),
+            "papkalar": [{"id": f["id"], "yol": path(f["id"]), "ota_papka_id": f["parent_folder_id"],
+                          "videolar": sum(1 for i in tree.get("items") or [] if i["folder_id"] == f["id"])}
+                         for f in tree.get("folders") or []]}
+
+
+@tool("video_baza_papka_yaratish", "Video Bazada papka ochadi (masalan Implantologiya / Damir Muhammadiyev / 5-modul). "
+      "Papka nomlari kanal postlarida heshteg bo'ladi. Shu joyda shu nomli papka bo'lsa, mavjudini qaytaradi.", {
+          "nomi": {"type": "string"}, "ota_papka_id": {"type": "string", "description": "Bo'sh - eng yuqori daraja."}},
+      ["nomi"])
+async def t_vb_papka(ctx: Ctx, a: dict):
+    name = _req(a, "nomi")[:80]
+    parent = str(a.get("ota_papka_id") or "").strip() or None
+    tree = await ctx.call("GET", "/api/bot/tree")
+    same = next((f for f in tree.get("folders") or [] if (f["parent_folder_id"] or None) == parent
+                 and f["name"].casefold() == name.casefold()), None)
+    if same:
+        return {"yaratildi": False, "id": same["id"], "nomi": same["name"]}
+    made = await ctx.call("POST", "/api/bot/folders", data={"name": name, "parent_id": parent or ""})
+    return {"yaratildi": True, "id": made["id"], "nomi": name}
+
+
+@tool("video_bazaga_albom", "2-10 ta tayyor videoni (masalan bitta modul) Telegram kanaliga BITTA ALBOM qilib yuboradi "
+      "(faqat super-admin). FAQAT foydalanuvchi aniq «ha, yubor» desa, tasdiqlandi=true bilan. kutubxonadan_ochirish=true "
+      "bo'lsa yuborilgach videolar serverdan o'chadi - buni ham alohida so'rang.", {
+          "video_idlar": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 10},
+          "variant": {"type": "string", "enum": ["final", "subtitled", "original"], "description": "Standart final (o'zbekcha)."},
+          "papka_id": {"type": "string", "description": "Video Baza papkasi (video_baza_papkalari dan)."},
+          "kutubxonadan_ochirish": {"type": "boolean"}, "tasdiqlandi": {"type": "boolean"}},
+      ["video_idlar", "tasdiqlandi"])
+async def t_vb_albom(ctx: Ctx, a: dict):
+    if a.get("tasdiqlandi") is not True:
+        raise ToolError("Telegram'ga yuborishdan oldin foydalanuvchidan aniq tasdiq oling, keyin tasdiqlandi=true bering.")
+    ids = [str(x).strip() for x in a.get("video_idlar") or [] if str(x).strip()]
+    return await ctx.call("POST", "/api/bot/upload-album", data={
+        "video_ids": ",".join(ids), "variant": a.get("variant") or "final", "folder_id": a.get("papka_id") or "",
+        "remove_from_library": str(bool(a.get("kutubxonadan_ochirish"))).lower()})
+
+
 @tool("botga_yuborish", "Tayyor videoni Telegram botga yuboradi (faqat super-admin). FAQAT foydalanuvchi shu chatda aniq "
       "«ha, yubor» desa chaqiring va tasdiqlandi=true bering.", {
           **VID, "trek": {"type": "string", "description": "Bo'sh - asosiy; 'openai'/'aisha'/'learning'."},
