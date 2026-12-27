@@ -672,6 +672,8 @@ async def _upload_job(record_id, groups, title, folder_id, remove_from_library, 
         log(f"Botdagi Video Bazaga yuklandi ({len(groups)} fayl, {total} xabar): {location}")
         if table == "videos" and deleted:
             app.delete_video_completely(deleted)
+        elif table == "videos" and (db.fetchone("SELECT bot_auto FROM videos WHERE id = ?", (record_id,)) or {}).get("bot_auto"):
+            _spawn(sync_library_video(record_id))  # yuklash davomida tayyor bo'lgan fayllar ham qo'shilsin
         elif remove_from_library and table != "videos":
             shutil.rmtree(Path(groups[0]["path"]).parent, ignore_errors=True)
             db.execute("DELETE FROM cloud_files WHERE id = ?", (record_id,))
@@ -1149,7 +1151,7 @@ def _spawn(coro):
 
 
 async def sync_library_video(video_id: str):
-    """Kutubxonadagi video uchun: Learning tayyor + papkada bo'lsa - Video Baza guruhiga avtomatik yuboradi
+    """Kutubxonadagi video uchun: papkada bo'lsa - Video Baza guruhiga avtomatik yuboradi
     (butun loyiha, Kutubxonadan O'CHIRMASDAN); avval yuborilgan bo'lsa - Video Bazadagi papkasini Kutubxona
     papkasiga moslab, guruhdagi postlar heshteglarini yangilaydi."""
     v = db.fetchone("SELECT * FROM videos WHERE id = ?", (video_id,))
@@ -1175,14 +1177,14 @@ async def sync_library_video(video_id: str):
         return
     if item or not auto_enabled() or not video_base_channel() or not v["folder_id"]:
         return
-    if v["bot_upload_status"] == "uploading" or not learning_ready(video_id):
+    if v["bot_upload_status"] == "uploading":
         return
     groups = project_files(v)
     if not groups:
         return
     target = ensure_vb_folder(owner["id"], library_folder_names(v["folder_id"]))
     db.execute("UPDATE videos SET bot_auto = 1 WHERE id = ?", (video_id,))
-    db.log_line(video_id, "Learning tayyor va video papkada - Video Baza guruhiga avtomatik yuborilmoqda.")
+    db.log_line(video_id, "Video papkaga qo'yildi - butun loyiha Video Baza guruhiga avtomatik yuborilmoqda.")
     _start_upload("videos", video_id, groups, Path(v["original_name"] or "video").stem[:200], target, False, owner)
 
 
@@ -1214,9 +1216,28 @@ def changed_groups(v: dict, item_id: str) -> list:
     return out
 
 
-def sync_library_videos(video_ids):
+_PENDING_SYNC = {}
+
+
+def sync_library_videos(video_ids, delay: float = 0):
+    """delay>0 - kechiktirib (bir necha o'zgarish birga yuboriladi: masalan matn tahrirlanganda har saqlashda
+    emas, to'xtagandan keyin bir marta)."""
     for vid in video_ids:
-        _spawn(sync_library_video(vid))
+        if not delay:
+            _spawn(sync_library_video(vid))
+            continue
+        old = _PENDING_SYNC.pop(vid, None)
+        if old and not old.done():
+            old.cancel()
+
+        async def later(v=vid):
+            await asyncio.sleep(delay)
+            _PENDING_SYNC.pop(v, None)
+            await sync_library_video(v)
+        try:
+            _PENDING_SYNC[vid] = asyncio.get_running_loop().create_task(later())
+        except RuntimeError:
+            pass
 
 
 async def retag_items(item_ids):

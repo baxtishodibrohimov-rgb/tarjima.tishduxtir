@@ -1185,6 +1185,7 @@ def write_transcript_results(video_id: str):
             "INSERT INTO results (id, video_id, kind, filename, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (db.new_id(), video_id, kind, path.name, str(path), db.now()),
         )
+    _bot_sync(video_id, 120)
 
 
 def apply_transcript_edits(video_id: str, new_texts: list) -> dict:
@@ -1624,6 +1625,7 @@ def write_translation_results(video_id: str):
             "INSERT INTO results (id, video_id, kind, filename, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (db.new_id(), video_id, kind, path.name, str(path), db.now()),
         )
+    _bot_sync(video_id, 120)
 
 
 def write_final_subtitles(video_id: str, freeze_points: list):
@@ -1662,6 +1664,7 @@ def write_final_subtitles(video_id: str, freeze_points: list):
             "INSERT INTO results (id, video_id, kind, filename, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (db.new_id(), video_id, kind, path.name, str(path), db.now()),
         )
+    _bot_sync(video_id, 120)
     log(video_id, f"Yakuniy (video vaqtiga moslashtirilgan) o'zbekcha subtitr fayllar yaratildi "
                    f"({transcription.timeline_message(active)}; jami {transcription.total_timeline_extra(active):.2f}s siljish).")
 
@@ -1968,6 +1971,7 @@ def write_track_final_subtitles(video_id: str, provider: str, freeze_points: lis
         db.execute(
             "INSERT INTO results (id, video_id, kind, filename, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (db.new_id(), video_id, kind, path.name, str(path), db.now()))
+    _bot_sync(video_id, 120)
 
 
 def start_secondary_track(video_id: str, provider: str, voice: str = "", mood: str = "", speed: float = 1.0,
@@ -2123,11 +2127,11 @@ async def track_render_consumer():
 #     o'zgartirmasdan saqlaydi va o'qiydi.
 # ---------------------------------------------------------------------------
 
-def _bot_sync(video_id: str):
-    """Yangi video varianti tayyor bo'ldi - Video Baza guruhidagi darsga (avtomatik yuborilgan bo'lsa) qo'shiladi."""
+def _bot_sync(video_id: str, delay: float = 0):
+    """Yangi video varianti/fayl tayyor bo'ldi - Video Baza guruhidagi darsga (avtomatik yuborilgan bo'lsa) qo'shiladi."""
     try:
         import bot_section
-        bot_section.sync_library_videos([video_id])
+        bot_section.sync_library_videos([video_id], delay)
     except Exception as e:
         print(f"[worker] Video Baza sinxroni: {e}", flush=True)
 
@@ -2296,6 +2300,7 @@ def write_learning_final_subtitles(video_id: str, freeze_points: list):
         db.execute(
             "INSERT INTO results (id, video_id, kind, filename, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (db.new_id(), video_id, kind, path.name, str(path), db.now()))
+    _bot_sync(video_id, 120)
 
 
 def _sync_learning_track_from_job(job: dict):
@@ -2374,6 +2379,7 @@ async def render_learning_video(video_id: str):
         db.execute("UPDATE learning_tracks SET final_video_status = 'ready', final_video_path = ?, error = NULL, "
                    "updated_at = ? WHERE id = ?", (str(out_path), db.now(), track["id"]))
         log(video_id, "Russian Learning yakuniy video tayyor.")
+        _bot_sync(video_id)
         # Intro foydalanuvchidan alohida Aisha kaliti yoki qo'shimcha bosishni
         # talab qilmaydi. Teglar bo'lsa OpenAI orqali avtomatik yaratiladi;
         # intro tugagach run_learning_intro eksportni o'zi navbatga qo'yadi.

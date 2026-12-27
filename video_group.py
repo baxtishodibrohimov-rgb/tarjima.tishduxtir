@@ -85,7 +85,7 @@ def folder_view(folder_id=None, page=0):
     path = bot.folder_path(owner["id"], folder_id) if folder_id else ""
     counts = " · ".join(x for x in (f"{len(folders)} papka" if folders else "", f"{len(items)} dars" if items else "") if x)
     text = (f"<b>🎬 Video Baza</b>\n📍 {escape_html('Video Baza' + (' / ' + path if path else ''))}\n"
-            f"{counts or '<i>Bo‘sh</i>'}\n\n<i>Papkani yoki darsni tanlang — darsning barcha videolari va fayllari tugma bo‘lib chiqadi.</i>")
+            f"{counts or '<i>Bo‘sh</i>'}\n\n<i>Papkani yoki darsni tanlang.</i>")
     return text, keyboard
 
 
@@ -96,7 +96,7 @@ def _caption(item, label, kind, n, total):
     return escape_html(bot_section.post_caption(item["title"], label, folders, kind, "", (n, total)))
 
 
-async def send_group_item(chat_id, item_id, order=None):
+async def send_group_item(chat_id, item_id, order=None, extra_buttons=True):
     owner = bot.owner_profile()
     item = db.fetchone("SELECT * FROM idea_items WHERE id = ? AND user_id = ? AND root_type = ?",
                        (item_id, (owner or {}).get("id"), ROOT))
@@ -110,13 +110,29 @@ async def send_group_item(chat_id, item_id, order=None):
     group = next((g for g in groups if str(g[0]) == str(order)), None) if order is not None else groups[0]
     if not group:
         return
-    others = [g for g in groups if g[0] != group[0]] if order is None else []
+    others = [g for g in groups if g[0] != group[0]] if order is None and extra_buttons else []
     keyboard = [[{"text": (lbl or f"Fayl {o}")[:60], "callback_data": f"gv:g:{item_id}:{o}"}] for o, lbl, _ in others]
     _, label, parts = group
     for n, att in enumerate(parts, start=1):
         kind = att["file_kind"] if att["file_kind"] in ("video", "audio") else "file"
         await bot.send_media(chat_id, att["file_kind"], att["telegram_file_id"],
                              _caption(item, label, kind, n, len(parts)), keyboard if n == len(parts) else None)
+
+
+LEARNING_PREFIX = "🎓"
+
+
+async def send_learning(chat_id, item_id):
+    """Guruhda: darsning faqat Learning videosi (subtitrsiz asosiy, bo'lmasa subtitrlisi)."""
+    item, _ = _owner_item(item_id)
+    if not item:
+        await bot.send_message(chat_id, "❌ Bu dars topilmadi (o‘chirilgan bo‘lishi mumkin).")
+        return
+    learning = [g for g in bot.item_groups(item_id) if (g[1] or "").startswith(LEARNING_PREFIX)]
+    if not learning:
+        await bot.send_message(chat_id, f"🎓 <b>{escape_html(item['title'])}</b>\n<i>Learning videosi hali tayyor emas.</i>")
+        return
+    await send_group_item(chat_id, item_id, learning[0][0], extra_buttons=False)
 
 
 def _owner_item(item_id):
@@ -192,8 +208,11 @@ async def handle_update(update) -> bool:
             text, keyboard = folder_view(folder, page)
             await bot.edit_message_text(chat_id, message.get("message_id"), text, keyboard)
         elif action == "i" and len(parts) > 2:
-            text, keyboard = lesson_card(parts[2])
-            await bot.send_message(chat_id, text, keyboard)
+            if is_video_group(chat_id):  # guruhda - faqat Learning video
+                await send_learning(chat_id, parts[2])
+            else:  # botning o'zida - to'liq dars kartasi
+                text, keyboard = lesson_card(parts[2])
+                await bot.send_message(chat_id, text, keyboard)
         elif action == "r" and len(parts) > 2:
             import bot_section
             item, owner = _owner_item(parts[2])
@@ -209,7 +228,7 @@ async def handle_update(update) -> bool:
             owner = bot.owner_profile()
             for it in db.fetchall("SELECT id FROM idea_items WHERE user_id = ? AND root_type = ? AND folder_id = ? "
                                   "ORDER BY title COLLATE NOCASE, created_at", ((owner or {}).get("id"), ROOT, parts[2])):
-                await send_group_item(chat_id, it["id"])
+                await (send_learning(chat_id, it["id"]) if is_video_group(chat_id) else send_group_item(chat_id, it["id"]))
         elif action == "x":
             await bot.delete_message(chat_id, message.get("message_id"))
         return True

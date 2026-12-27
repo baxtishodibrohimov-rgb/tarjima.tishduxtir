@@ -331,3 +331,19 @@ def test_auto_item_gets_later_variants_and_new_archive(client, tmp_path):
     FakeTG.calls = []
     asyncio.run(bot_section.sync_library_video(vid))
     assert not [m for m, _ in FakeTG.calls if m.startswith("send")]
+
+
+def test_auto_send_on_folder_without_learning(client, tmp_path):
+    client.post("/api/bot/channel", data={"chat": "-1001234567890"})
+    owner = db.fetchone("SELECT id FROM users WHERE username = 'admin'")["id"]
+    vid = _final_video(tmp_path, "Learningsiz.mp4")
+    import project_archive
+    folder = project_archive.library_folder(owner, ["Learningsiz papka"])
+    client.post(f"/api/videos/{vid}/folder", data={"folder_id": folder})
+    for _ in range(200):
+        if db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] in ("done", "error"):
+            break
+        time.sleep(0.05)
+    v = db.fetchone("SELECT * FROM videos WHERE id = ?", (vid,))
+    assert v["bot_upload_status"] == "done" and v["bot_auto"] == 1
+    assert "🗄 Tiklash arxivi" in [g[1] for g in ideaflow_bot.item_groups(v["bot_item_id"])]
