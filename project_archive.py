@@ -188,7 +188,7 @@ def insert_rows(m: dict, owner_id: str, item_id: str):
                 row.pop("id", None)
             if table == "videos":
                 row.update(owner_id=snap_owner, folder_id=folder_id, bot_upload_status="done",
-                           bot_upload_error=None, bot_item_id=item_id)
+                           bot_upload_error=None, bot_item_id=item_id, last_opened_at=db.now())
                 row = {k: val for k, val in row.items() if k in cols}
             keys = list(row)
             db.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(keys)}) VALUES ({', '.join('?' * len(keys))})",

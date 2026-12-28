@@ -556,6 +556,8 @@ _VIDEO_NEW_COLUMNS = {
     "bot_item_id": "TEXT",
     # Learning tayyor + Kutubxona papkasida -> Video Baza guruhiga avtomatik yuborilgan (papkasi kuzatiladi).
     "bot_auto": "INTEGER DEFAULT 0",
+    # Saytda oxirgi marta ochilgan vaqt - avtomatik yuborilgan va N kun ochilmagan video serverdan o'chadi.
+    "last_opened_at": "TEXT",
     "split_restore_target": "TEXT",
     # Asosiy yakuniy videoga subtitr "kuydirilgan" (hardsub) nusxasi - ixtiyoriy,
     # foydalanuvchi so'rasa yaratiladi, asosiy final_video_path'ga UMUMAN tegmaydi.

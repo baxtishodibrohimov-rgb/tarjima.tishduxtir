@@ -212,3 +212,55 @@ def test_bot_button_sends_lesson_back_to_server(client, monkeypatch):
     assert bot_section.RESTORE_STATE[item["id"]]["status"] == "done", bot_section.RESTORE_STATE[item["id"]]
     assert db.fetchone("SELECT status FROM videos WHERE id = ?", (vid,))["status"] == "completed"
     assert any("serverga qaytdi" in b.get("text", "") for m, b in sent if m == "sendMessage")
+
+
+def test_backfill_and_cleanup_after_days(client, monkeypatch):
+    import asyncio
+    import json as _json
+    import ideaflow_bot
+    db.set_setting(bot_section.CHANNEL_KEY, _json.dumps({"id": -100777, "title": "G", "type": "supergroup"}))
+    sent = []
+
+    async def fake_tg(method, body=None):
+        sent.append((method, body or {}))
+        return {"message_id": 1}
+    monkeypatch.setattr(ideaflow_bot, "tg", fake_tg)
+    try:
+        # boshqa testlardan qolgan papkadagi videolar navbatga xalaqit bermasin
+        vid, job, top, sub = _make_project(client)
+        db.execute("UPDATE videos SET bot_upload_status = 'error' WHERE folder_id IS NOT NULL AND id != ?", (vid,))
+        db.execute("UPDATE videos SET original_name = 'Eski papkadagi.mp4', bot_upload_status = 'none' WHERE id = ?", (vid,))
+
+        async def go():
+            assert await bot_section.backfill_once()
+            for _ in range(200):
+                if db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (vid,))["s"] in ("done", "error"):
+                    break
+                await asyncio.sleep(0.05)
+            v = db.fetchone("SELECT * FROM videos WHERE id = ?", (vid,))
+            assert v["bot_upload_status"] == "done" and v["bot_auto"] == 1, v["bot_upload_error"]
+            # yangi ochilgan - o'chirilmaydi
+            db.execute("UPDATE videos SET last_opened_at = ? WHERE id = ?", (db.now(), vid))
+            assert await bot_section.cleanup_once() == 0
+            # 3 kun oldin ochilgan, dars ham 3 kun oldin yuborilgan - o'chiriladi (yangi arxivdan keyin)
+            db.execute("UPDATE videos SET last_opened_at = '2000-01-01 00:00:00' WHERE id = ?", (vid,))
+            db.execute("UPDATE idea_items SET created_at = '2000-01-01 00:00:00' WHERE id = ?", (v["bot_item_id"],))
+            StoringTG.fail_zip = True  # arxiv yuborilmasa - o'chirilmaydi
+            assert await bot_section.cleanup_once() == 0
+            assert db.fetchone("SELECT 1 FROM videos WHERE id = ?", (vid,))
+            StoringTG.fail_zip = False
+            db.execute("UPDATE videos SET bot_upload_error = NULL WHERE id = ?", (vid,))
+            assert await bot_section.cleanup_once() == 1
+            return v["bot_item_id"]
+        item_id = asyncio.run(go())
+        assert not db.fetchone("SELECT 1 FROM videos WHERE id = ?", (vid,))
+        assert any("serverdan o'chirildi" in b.get("text", "") for m, b in sent)
+        assert db.fetchone("SELECT 1 FROM idea_attachments WHERE related_id = ? AND group_label = ?",
+                           (item_id, project_archive.ARCHIVE_LABEL))
+    finally:
+        db.set_setting(bot_section.CHANNEL_KEY, "")
+
+
+def test_cleanup_preview_endpoint(client):
+    r = client.get("/api/bot/cleanup")
+    assert r.status_code == 200 and {"count", "days", "bytes", "state"} <= set(r.json())

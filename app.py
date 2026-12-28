@@ -167,9 +167,15 @@ async def on_startup():
         import telegram_bot
         asyncio.create_task(telegram_bot.poll_updates())
     bot_section.recover_interrupted_uploads()
+    bot_section.start_maintenance()  # Kutubxona papkalaridagi eski videolarni navbat bilan guruhga
     cloud_zip.recover_interrupted()
     yandex_disk.start()
     ideaflow_bot.start()
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    bot_section.stop_maintenance()
 
 
 def check_admin(request: Request):
@@ -719,6 +725,7 @@ async def get_video(video_id: str):
     v = db.fetchone("SELECT * FROM videos WHERE id = ?", (video_id,))
     if not v:
         raise HTTPException(404, "Video topilmadi.")
+    db.execute("UPDATE videos SET last_opened_at = ? WHERE id = ?", (db.now(), video_id))
     chunks = db.fetchall(
         "SELECT id, chunk_index, start_time, end_time, status, attempts, error, transcript, language FROM chunks "
         "WHERE video_id = ? ORDER BY chunk_index ASC", (video_id,))

@@ -1076,7 +1076,7 @@ def auto_enabled() -> bool:
 
 @router.get("/auto")
 def get_auto():
-    return {"enabled": auto_enabled(), "target": video_base_channel()}
+    return {"enabled": auto_enabled(), "target": video_base_channel(), "delete_days": delete_days()}
 
 
 @router.post("/auto")
@@ -1243,3 +1243,174 @@ def sync_library_videos(video_ids, delay: float = 0):
 async def retag_items(item_ids):
     for iid in item_ids:
         await retag_item(iid)
+
+
+# ------------------------------------------------------------------ fon xizmati: eski videolar va tozalash
+DELETE_DAYS_KEY = "video_base_auto_delete_days"
+MAINTENANCE_EVERY = 10 * 60
+BUSY = {"generating", "running", "queued", "transcribing", "segmenting", "video_rendering", "uploading",
+        "translating", "splitting", "restoring", "sending"}
+
+
+def delete_days() -> float:
+    try:
+        return max(0.0, float(db.get_setting(DELETE_DAYS_KEY, "2") or 0))
+    except ValueError:
+        return 2.0
+
+
+@router.post("/auto-delete")
+def set_auto_delete(days: float = Form(...)):
+    db.set_setting(DELETE_DAYS_KEY, str(max(0.0, days)))
+    return {"days": delete_days()}
+
+
+def video_busy(video_id: str) -> bool:
+    """Video ustida hozir biror ish ketyaptimi (transkripsiya, TTS, render, yuklash...)."""
+    rows = [db.fetchone("SELECT * FROM videos WHERE id = ?", (video_id,))]
+    rows += db.fetchall("SELECT * FROM learning_tracks WHERE video_id = ?", (video_id,))
+    rows += db.fetchall("SELECT * FROM audio_tracks WHERE video_id = ?", (video_id,))
+    rows += db.fetchall("SELECT status FROM tts_jobs WHERE video_id = ?", (video_id,))
+    for r in rows:
+        if r and any(k.endswith("status") and str(val or "") in BUSY for k, val in r.items()):
+            return True
+    return False
+
+
+def _older_than(ts: str, days: float) -> bool:
+    from datetime import datetime, timedelta
+    try:
+        t = datetime.fromisoformat(str(ts).replace("Z", "").replace("T", " ")[:19])
+    except ValueError:
+        return False
+    return datetime.utcnow() - t > timedelta(days=days)
+
+
+async def backfill_once() -> bool:
+    """Kutubxona papkalarida turgan, hali guruhga yuborilmagan bitta videoni yuboradi (navbat bilan)."""
+    if db.fetchone("SELECT 1 FROM videos WHERE bot_upload_status = 'uploading'"):
+        return False
+    for v in db.fetchall("SELECT id, bot_item_id FROM videos WHERE folder_id IS NOT NULL "
+                         "AND COALESCE(kind, 'pipeline') != 'split_only' AND COALESCE(bot_upload_status, 'none') "
+                         "NOT IN ('uploading', 'error') ORDER BY created_at"):
+        if v["bot_item_id"] and db.fetchone("SELECT 1 FROM idea_items WHERE id = ?", (v["bot_item_id"],)):
+            continue
+        if video_busy(v["id"]):
+            continue
+        await sync_library_video(v["id"])
+        return True
+    return False
+
+
+def cleanup_candidates() -> list:
+    """Avtomatik yuborilgan va N kun saytda ochilmagan videolar (o'chirishga nomzodlar)."""
+    days = delete_days()
+    out = []
+    if not days:
+        return out
+    for v in db.fetchall("SELECT * FROM videos WHERE bot_auto = 1 AND bot_upload_status = 'done' AND bot_item_id IS NOT NULL"):
+        item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (v["bot_item_id"],))
+        if not item:
+            continue
+        last = max(str(v.get("last_opened_at") or ""), str(item["created_at"] or ""))
+        if _older_than(last, days) and not video_busy(v["id"]):
+            out.append(v)
+    return out
+
+
+CLEANUP_STATE = {"status": "idle", "done": 0, "total": 0, "message": ""}
+
+
+@router.get("/cleanup")
+def cleanup_preview():
+    rows = cleanup_candidates()
+    size = sum(sum(project_archive.snapshot(v["id"])["sizes"].values()) for v in rows)
+    return {"days": delete_days(), "count": len(rows), "bytes": size,
+            "videos": [v["original_name"] for v in rows][:50], "state": CLEANUP_STATE}
+
+
+@router.post("/cleanup")
+async def cleanup_start():
+    _owner()
+    if CLEANUP_STATE["status"] == "running":
+        raise HTTPException(409, "O'chirish allaqachon ketyapti.")
+    rows = cleanup_candidates()
+    CLEANUP_STATE.update(status="running", done=0, total=len(rows), message="")
+
+    async def job():
+        try:
+            CLEANUP_STATE["done"] = await cleanup_once(limit=10 ** 6)
+            CLEANUP_STATE.update(status="done", message=f"{CLEANUP_STATE['done']} ta video serverdan o'chirildi.")
+        except Exception as e:
+            traceback.print_exc()
+            CLEANUP_STATE.update(status="error", message=str(e)[:300])
+    asyncio.create_task(job())
+    return {"ok": True, "total": len(rows)}
+
+
+async def cleanup_once(limit: int = 5) -> int:
+    """Avtomatik yuborilgan va N kun saytda ochilmagan videoni serverdan o'chiradi - FAQAT yangi tiklash
+    arxivi guruhga yetib borgandan keyin. Kerak bo'lsa botdagi «Serverga jo'natish» bilan qaytadi."""
+    import app
+    days = delete_days()
+    owner = ideaflow_bot.owner_profile()
+    if not days or not owner or not IDEA_BOT_TOKEN:
+        return 0
+    removed = 0
+    for v in cleanup_candidates():
+        if removed >= limit:
+            break
+        item = db.fetchone("SELECT * FROM idea_items WHERE id = ?", (v["bot_item_id"],))
+        if changed_groups(v, item["id"]):  # avval yangi fayllar guruhga yetib borsin
+            await sync_library_video(v["id"])
+            for _ in range(4 * 60 * 60):
+                await asyncio.sleep(1)
+                row = db.fetchone("SELECT bot_upload_status s FROM videos WHERE id = ?", (v["id"],))
+                if not row or row["s"] != "uploading":
+                    break
+            v = db.fetchone("SELECT * FROM videos WHERE id = ?", (v["id"],))
+            if not v or v["bot_upload_status"] != "done" or changed_groups(v, item["id"]):
+                continue  # yuborilmadi - o'chirilmaydi
+        folders = folder_names(owner["id"], item["folder_id"])
+        tag = "#dars_" + re.sub(r"[^0-9a-z]", "", v["id"].lower())[:6]
+        chat = target_chat_id(owner)
+        if not await refresh_archive(v, item["id"], owner["id"], chat, item["title"], folders, tag):
+            continue  # arxiv yuborilmadi - o'chirilmaydi
+        app.delete_video_completely(v)
+        removed += 1
+        try:
+            await ideaflow_bot.send_message(owner["telegram_chat_id"], ideaflow_bot.escape_html(
+                f"🗑 «{item['title']}» {days:g} kun ochilmagani uchun serverdan o'chirildi. Hammasi Video Bazada turibdi - "
+                f"kerak bo'lsa darsni ochib «Serverga jo'natish» ni bosing."))
+        except Exception as e:
+            print(f"[bot_section] cleanup notify: {e}", flush=True)
+    return removed
+
+
+_MAINT = {"task": None}
+_real_sleep = asyncio.sleep  # testlar asyncio.sleep'ni almashtirsa ham fon xizmati sekin aylanadi
+
+
+def start_maintenance():
+    t = _MAINT["task"]
+    if t and not t.done() and t.get_loop() is asyncio.get_running_loop():
+        return
+    _MAINT["task"] = asyncio.get_running_loop().create_task(maintenance_loop())
+
+
+def stop_maintenance():
+    t = _MAINT["task"]
+    if t and not t.done():
+        t.cancel()
+    _MAINT["task"] = None
+
+
+async def maintenance_loop():
+    await _real_sleep(60)
+    while True:
+        try:
+            if auto_enabled() and video_base_channel():
+                await backfill_once()  # o'chirish esa faqat Kutubxonadagi «O'chirishni boshlash» tugmasi bilan
+        except Exception:
+            traceback.print_exc()
+        await _real_sleep(MAINTENANCE_EVERY)

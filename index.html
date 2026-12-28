@@ -928,6 +928,12 @@
 <!-- ============================================================ -->
 <div class="page active" id="page-videos">
   <div id="videosGridView">
+    <div id="libCleanupBar" class="card admin-only" style="display:none; padding:10px 14px; margin-bottom:12px;">
+      <div class="row" style="margin:0; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span id="libCleanupText" style="flex:1; min-width:200px; font-size:13.5px;"></span>
+        <button class="small-btn danger" id="libCleanupBtn" onclick="startLibCleanup()">🗑 O‘chirishni boshlash</button>
+      </div>
+    </div>
     <input type="file" id="uploadFile" accept="video/*,audio/*" multiple style="display:none;">
     <div id="uploadProgressCard" style="display:none;" class="card">
       <div class="progress-wrap"><div class="progress-bar" id="uploadProgressBar"></div></div>
@@ -1076,8 +1082,13 @@
     <div id="botChannelCurrent" class="status"></div>
     <label style="display:flex; gap:8px; align-items:flex-start; margin:8px 0; font-size:13.5px;">
       <input type="checkbox" id="botAutoToggle" onchange="saveBotAuto(this.checked)" style="margin-top:3px;">
-      <span><b>Avtomatik yuborish:</b> Kutubxonada papkaga qo‘yilgan video darhol butun loyihasi bilan (videolar, SRT, audio, tiklash arxivi) guruhga, Video Bazadagi xuddi shu papkaga tushadi; keyin tayyor bo‘lgan variantlar qo‘shilib boradi. Papkasiz video yuborilmaydi. Guruhda /video faqat Learning videolarni chiqaradi, botning o‘zida esa dars to‘liq ko‘rinadi. Keyin Kutubxonada papkasi o‘zgarsa, Video Bazadagi papkasi va guruhdagi heshteglar ham yangilanadi. Kutubxonadan o‘chirilmaydi.</span>
+      <span><b>Avtomatik yuborish:</b> Kutubxonada papkaga qo‘yilgan video darhol butun loyihasi bilan (videolar, SRT, audio, tiklash arxivi) guruhga, Video Bazadagi xuddi shu papkaga tushadi; keyin tayyor bo‘lgan variantlar qo‘shilib boradi. Papkasiz video yuborilmaydi; oldindan papkada turganlari ham navbat bilan o‘zi yuboriladi. Guruhda /video faqat Learning videolarni chiqaradi, botning o‘zida esa dars to‘liq ko‘rinadi. Keyin Kutubxonada papkasi o‘zgarsa, Video Bazadagi papkasi va guruhdagi heshteglar ham yangilanadi. </span>
     </label>
+    <div class="row" style="align-items:center; gap:8px; font-size:13.5px;">
+      <span><b>Serverdan o‘chirish:</b> guruhga yuborilgan video saytda</span>
+      <input type="number" id="botDeleteDays" min="0" step="1" style="width:70px;" onchange="saveBotDeleteDays(this.value)">
+      <span>kun ochilmasa, Kutubxona tepasida «O‘chirishni boshlash» tugmasi chiqadi — siz bosmaguningizcha hech narsa o‘chirilmaydi (0 — tugma chiqmaydi). O‘chirishdan oldin yangi tiklash arxivi guruhga yuboriladi; kerak bo‘lsa botda darsni ochib «Serverga jo‘natish»ni bosasiz.</span>
+    </div>
     <div id="botChannelSeen"></div>
     <div class="row">
       <input type="text" id="botChannelInput" placeholder="-1001234567890 yoki t.me/c/... havola" style="flex:1; min-width:180px;">
@@ -2199,7 +2210,40 @@ let allFoldersCache = [];
 let currentFolderId = null; // null = "Barchasi"
 let currentStatusFilter = 'all'; // all | progress | done | error
 
+let libCleanupInfo = null, libCleanupAt = 0;
+async function loadLibCleanup(force = false) {
+  const bar = document.getElementById('libCleanupBar');
+  if (!bar || !currentUser || !currentUser.is_superadmin) return;
+  if (!force && Date.now() - libCleanupAt < 60000) return;
+  libCleanupAt = Date.now();
+  try {
+    const d = libCleanupInfo = await apiFetch('/api/bot/cleanup');
+    const st = d.state || {};
+    const btn = document.getElementById('libCleanupBtn');
+    let text;
+    if (st.status === 'running') {
+      text = `⏳ Serverdan o‘chirilmoqda: ${st.total} ta video (avval har biriga yangi tiklash arxivi guruhga yuboriladi)...`;
+      setTimeout(() => loadLibCleanup(true), 5000);
+    } else if (d.count) {
+      text = `🗄 ${d.count} ta video Video Baza guruhida arxivlangan va ${d.days} kundan beri ochilmagan — serverdan o‘chirsa ~${fmtBytes(d.bytes)} joy bo‘shaydi. Kerak bo‘lsa botda «Serverga jo‘natish» bilan qaytadi.`;
+    } else if (st.status === 'done' || st.status === 'error') {
+      text = (st.status === 'done' ? '✅ ' : '✗ ') + (st.message || '');
+    } else { bar.style.display = 'none'; return; }
+    btn.style.display = d.count && st.status !== 'running' ? '' : 'none';
+    document.getElementById('libCleanupText').textContent = text;
+    bar.style.display = '';
+  } catch (e) { bar.style.display = 'none'; }
+}
+async function startLibCleanup() {
+  const d = libCleanupInfo || {};
+  const names = (d.videos || []).slice(0, 15).join('\n');
+  if (!confirm(`${d.count} ta video serverdan to‘liq o‘chirilsinmi?\n\n${names}${d.count > 15 ? '\n...' : ''}\n\nHar biri uchun avval yangi tiklash arxivi guruhga yuboriladi; arxiv yetib bormasa o‘sha video o‘chirilmaydi.`)) return;
+  try { await apiFetch('/api/bot/cleanup', { method: 'POST' }); } catch (e) { alert('Xato: ' + e.message); }
+  loadLibCleanup(true);
+}
+
 async function loadVideos() {
+  loadLibCleanup();
   try {
     allVideosCache = await apiFetch('/api/videos');
     renderStatusFilterBar();
@@ -6929,13 +6973,20 @@ async function saveLocalSttModel(model) {
   } catch (e) { setStatus('localSttStatus', e.message, 'err'); }
 }
 
+async function saveBotDeleteDays(days) {
+  try { await botPost('/api/bot/auto-delete', { days: String(Math.max(0, +days || 0)) }); }
+  catch (e) { setStatus('botChannelStatus', 'Xato: ' + e.message, 'err'); }
+}
 async function saveBotAuto(on) {
   try { await botPost('/api/bot/auto', { enabled: on ? 'true' : 'false' }); }
   catch (e) { setStatus('botChannelStatus', 'Xato: ' + e.message, 'err'); }
 }
 async function loadBotChannel() {
   try {
-    apiFetch('/api/bot/auto').then(a => { document.getElementById('botAutoToggle').checked = !!a.enabled; }).catch(() => {});
+    apiFetch('/api/bot/auto').then(a => {
+      document.getElementById('botAutoToggle').checked = !!a.enabled;
+      document.getElementById('botDeleteDays').value = a.delete_days;
+    }).catch(() => {});
     const d = await apiFetch('/api/bot/channel');
     const cur = d.channel;
     document.getElementById('botChannelCurrent').innerHTML = cur
